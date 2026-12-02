@@ -1,0 +1,202 @@
+# LedgerPay
+
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-336791)
+
+API de pagamentos com **razão contábil de partidas dobradas** (double-entry ledger), construída para lidar com os problemas que aparecem em sistemas financeiros reais: **transferências concorrentes, requisições repetidas, consistência de saldo e entrega confiável de eventos**.
+
+> Toda movimentação gera exatamente dois lançamentos (um débito e um crédito). A soma de todos os lançamentos de uma moeda é sempre zero, e isso é verificado continuamente.
+
+---
+
+## O que este projeto demonstra
+
+| Problema real | Solução implementada |
+|---|---|
+| Dois pedidos simultâneos debitando a mesma conta (*lost update*, saldo negativo) | `SELECT ... FOR UPDATE` com **ordenação determinística de locks** (evita deadlock A→B / B→A) + `@Version` + `CHECK` constraint no banco |
+| Cliente reenvia a requisição após timeout e é cobrado duas vezes | **Idempotency-Key** com fingerprint SHA-256 do payload; duplicatas concorrentes resolvidas por `UNIQUE` constraint |
+| Evento "transferência concluída" se perde ou é publicado para uma transação que fez rollback | **Transactional Outbox** + relay com `FOR UPDATE SKIP LOCKED` (escala horizontalmente) e retentativas |
+| Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
+| Saldo em cache divergir do histórico | **Verificação de integridade** agendada + endpoint admin + métrica `ledgerpay.ledger.healthy` para alertas |
+| Arquitetura que se degrada com o tempo | Regras de camadas **testadas com ArchUnit** (o build falha se alguém violar) |
+
+## Stack
+
+- **Java 21**: records, sealed classes, pattern matching em `switch`, virtual threads
+- **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT), Validation, Actuator
+- **PostgreSQL 17** + **Flyway** (migrations versionadas, `ddl-auto=validate`)
+- **Micrometer + Prometheus**: métricas de negócio (transferências por resultado, latência p50/p95/p99, outbox pendente)
+- **OpenAPI / Swagger UI**
+- **Testes**: JUnit 5, AssertJ, MockMvc, Testcontainers, ArchUnit, JaCoCo
+- **Docker** multi-stage com layered jar e usuário não-root, **GitHub Actions** CI
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    Client([Cliente HTTP]) -->|JWT| Web
+
+    subgraph LedgerPay
+        Web[web<br/>Controllers, DTOs,<br/>RFC 9457 Problem Details]
+        App[application<br/>TransferService, AccountService,<br/>AuthService, LedgerIntegrityService]
+        Domain[domain<br/>Money, Account, Transfer,<br/>LedgerEntry, regras de negócio]
+        Persistence[persistence<br/>Spring Data repositories]
+        Infra[infrastructure<br/>JWT, Outbox relay]
+
+        Web --> App
+        App --> Domain
+        App --> Persistence
+        App -. portas .-> Ports{{DomainEventRecorder<br/>TokenIssuer}}
+        Infra -. implementa .-> Ports
+    end
+
+    Persistence --> DB[(PostgreSQL)]
+    Infra --> DB
+    Infra -->|at-least-once| Broker[[EventPublisher<br/>Kafka / RabbitMQ / log]]
+    Prom[Prometheus] -->|/actuator/prometheus| Web
+```
+
+- `domain` não depende de Spring (apenas anotações JPA), garantido por teste.
+- `application` usa **portas** (`DomainEventRecorder`, `TokenIssuer`) e não conhece JWT nem outbox.
+- `web` só conversa com a camada de aplicação, nunca com repositórios.
+
+### Fluxo de uma transferência
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant API as TransferController
+    participant S as TransferService
+    participant DB as PostgreSQL
+
+    C->>API: POST /api/transfers (Idempotency-Key: K)
+    API->>S: execute(command)
+    S->>DB: busca transferência (usuário, K)
+    alt já existe com mesmo payload
+        S-->>C: 200 OK + Idempotent-Replayed: true
+    else nova
+        S->>DB: BEGIN
+        S->>DB: SELECT conta menor id FOR UPDATE
+        S->>DB: SELECT conta maior id FOR UPDATE
+        S->>S: valida dono, moeda e saldo
+        S->>DB: INSERT transfer (UNIQUE usuário+K)
+        S->>DB: UPDATE saldos + INSERT 2 ledger_entries
+        S->>DB: INSERT outbox_event
+        S->>DB: COMMIT
+        S-->>C: 201 Created
+    end
+    Note over DB: OutboxRelay publica os eventos<br/>de forma assíncrona (SKIP LOCKED)
+```
+
+### Modelo de dados
+
+```mermaid
+erDiagram
+    USERS ||--o{ ACCOUNTS : possui
+    ACCOUNTS ||--o{ LEDGER_ENTRIES : tem
+    TRANSFERS ||--|{ LEDGER_ENTRIES : "gera 2"
+    TRANSFERS ||--o| OUTBOX_EVENTS : publica
+    ACCOUNTS {
+        uuid id PK
+        varchar type "CUSTOMER | SYSTEM"
+        varchar currency
+        bigint balance_minor "CHECK >= 0 para CUSTOMER"
+        bigint version
+    }
+    TRANSFERS {
+        uuid id PK
+        varchar kind "DEPOSIT | TRANSFER"
+        bigint amount_minor
+        varchar idempotency_key "UNIQUE por usuário"
+        varchar request_hash "SHA-256"
+    }
+    LEDGER_ENTRIES {
+        uuid id PK
+        varchar direction "DEBIT | CREDIT"
+        bigint amount_minor
+        bigint balance_after_minor
+    }
+```
+
+Depósitos são lançados contra uma **conta de liquidação do sistema** (`SYSTEM`), que pode ficar negativa: ela representa o dinheiro que entrou de fora. Assim, até depósitos respeitam a partida dobrada.
+
+## Como rodar
+
+**Com Docker (app + PostgreSQL + Prometheus):**
+
+```bash
+docker compose up --build
+```
+
+- Swagger UI: http://localhost:8080/swagger-ui.html
+- Métricas: http://localhost:8080/actuator/prometheus
+- Prometheus: http://localhost:9090
+- Admin criado no boot: `admin@ledgerpay.dev` / `admin-password`
+
+**Local (precisa de um PostgreSQL em `localhost:5432`):**
+
+```bash
+./mvnw spring-boot:run
+```
+
+Exemplos de requisições prontas em [`docs/requests.http`](docs/requests.http).
+
+## Testes
+
+```bash
+./mvnw verify
+```
+
+| Suíte | O que cobre |
+|---|---|
+| `MoneyTest`, `AccountTest` | Regras de domínio: precisão por moeda, overflow, saldo negativo, moedas diferentes |
+| `TransferFlowIT` | Fluxo completo via HTTP: auth, depósito, transferência, extrato, idempotência, autorização, validação, outbox |
+| `ConcurrentTransfersIT` | **100 transferências simultâneas em sentidos opostos** sem deadlock nem perda; **30 saques concorrentes** sem estourar o saldo; **20 requisições duplicadas simultâneas** executadas uma única vez |
+| `PostgresIT` | Migrations e fluxo real em PostgreSQL via Testcontainers (roda no CI) |
+| `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
+
+Relatório de cobertura: `target/site/jacoco/index.html`.
+
+## API
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `POST` | `/api/auth/register` | Cria usuário |
+| `POST` | `/api/auth/login` | Retorna JWT (HS256, 30 min) |
+| `POST` | `/api/accounts` | Abre conta (BRL, USD, EUR) |
+| `GET` | `/api/accounts` | Lista minhas contas |
+| `GET` | `/api/accounts/{id}` | Detalhe e saldo |
+| `GET` | `/api/accounts/{id}/statement` | Extrato paginado |
+| `POST` | `/api/accounts/{id}/deposits` | Depósito (requer `Idempotency-Key`) |
+| `POST` | `/api/transfers` | Transferência (requer `Idempotency-Key`) |
+| `GET` | `/api/admin/ledger/integrity` | Verificação dos invariantes contábeis (ADMIN) |
+
+Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
+
+```json
+{
+  "type": "https://ledgerpay.dev/problems/insufficient-funds",
+  "title": "Unprocessable Entity",
+  "status": 422,
+  "detail": "Account 3f2c... has insufficient funds",
+  "code": "insufficient-funds"
+}
+```
+
+## Decisões de design
+
+1. **Lock pessimista em vez de só otimista.** Em contas muito disputadas, o lock otimista gera tempestades de retry. `FOR UPDATE` serializa apenas as transações que tocam as mesmas contas; a ordenação por id torna deadlocks impossíveis. O `@Version` continua como rede de segurança.
+2. **Saldo em cache + lançamentos imutáveis.** Ler o saldo é O(1); o histórico append-only permite auditoria e reconstrução. O job de integridade garante que os dois nunca divirjam silenciosamente.
+3. **Idempotência no mesmo banco da transação.** A chave é gravada junto com a transferência, então não existe janela em que o dinheiro se moveu mas a chave não foi registrada (ou o contrário).
+4. **Outbox em vez de publicar direto no broker.** Publicar dentro da transação acopla disponibilidade; publicar depois pode perder eventos. O outbox entrega *at-least-once*, e os consumidores deduplicam pelo id do evento.
+5. **`long` em unidades mínimas.** Evita `double` e simplifica agregações SQL. `Math.addExact` transforma overflow em erro explícito.
+
+## Próximos passos
+
+- Publisher Kafka real para o outbox
+- Rate limiting por usuário
+- Transferências entre moedas com tabela de câmbio
+- Refresh tokens e rotação da chave de assinatura (JWKS)

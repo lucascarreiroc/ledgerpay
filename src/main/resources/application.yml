@@ -1,0 +1,59 @@
+spring:
+  application:
+    name: ledgerpay
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ledgerpay}
+    username: ${DB_USER:ledgerpay}
+    password: ${DB_PASSWORD:ledgerpay}
+    hikari:
+      maximum-pool-size: 20
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+ledgerpay:
+  jwt:
+    secret: ${JWT_SECRET:change-me-in-production-this-is-a-dev-only-secret!!}
+    issuer: ledgerpay
+    ttl: PT30M
+  admin:
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+  outbox:
+    relay-enabled: true
+    poll-interval: PT1S
+    batch-size: 100
+    max-attempts: 10
+  integrity:
+    check-interval: PT5M
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ledgerpay
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

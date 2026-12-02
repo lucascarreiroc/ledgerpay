@@ -1,0 +1,43 @@
+### Use with IntelliJ HTTP Client or VS Code REST Client
+
+### 1. Register
+POST http://localhost:8080/api/auth/register
+Content-Type: application/json
+
+{"email": "alice@example.com", "password": "alice-password"}
+
+### 2. Login (copy accessToken into @token)
+POST http://localhost:8080/api/auth/login
+Content-Type: application/json
+
+{"email": "alice@example.com", "password": "alice-password"}
+
+### 3. Open account
+@token = paste-token-here
+POST http://localhost:8080/api/accounts
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"currency": "BRL"}
+
+### 4. Deposit
+@account = paste-account-id
+POST http://localhost:8080/api/accounts/{{account}}/deposits
+Authorization: Bearer {{token}}
+Idempotency-Key: 6f1c2b4e-deposit-1
+Content-Type: application/json
+
+{"amount": 250.00, "currency": "BRL"}
+
+### 5. Transfer (send twice: the second response has Idempotent-Replayed: true)
+@destination = paste-destination-account-id
+POST http://localhost:8080/api/transfers
+Authorization: Bearer {{token}}
+Idempotency-Key: 9a7d-transfer-1
+Content-Type: application/json
+
+{"sourceAccountId": "{{account}}", "destinationAccountId": "{{destination}}", "amount": 42.50, "currency": "BRL", "description": "Dinner"}
+
+### 6. Statement
+GET http://localhost:8080/api/accounts/{{account}}/statement?page=0&size=20
+Authorization: Bearer {{token}}
