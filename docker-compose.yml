@@ -62,6 +62,13 @@ services:
     ports:
       - "8080:8080"
 
+  web:
+    build: ./frontend
+    depends_on:
+      - app
+    ports:
+      - "4200:80"
+
   prometheus:
     image: prom/prometheus:v3.5.0
     volumes:

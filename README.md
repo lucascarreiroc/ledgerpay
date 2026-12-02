@@ -4,10 +4,16 @@
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-6DB33F)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-336791)
+![Kafka](https://img.shields.io/badge/Apache%20Kafka-4.3-231F20)
+![Angular 22](https://img.shields.io/badge/Angular-22-DD0031)
 
 API de pagamentos com **razão contábil de partidas dobradas** (double-entry ledger), construída para lidar com os problemas que aparecem em sistemas financeiros reais: **transferências concorrentes, requisições repetidas, consistência de saldo e entrega confiável de eventos**.
 
 > Toda movimentação gera exatamente dois lançamentos (um débito e um crédito). A soma de todos os lançamentos de uma moeda é sempre zero, e isso é verificado continuamente.
+
+| Painel | Extrato |
+|---|---|
+| ![Painel com contas, transferência e depósito](docs/screenshots/dashboard.png) | ![Extrato com débitos e créditos](docs/screenshots/statement.png) |
 
 ---
 
@@ -17,7 +23,9 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 |---|---|
 | Dois pedidos simultâneos debitando a mesma conta (*lost update*, saldo negativo) | `SELECT ... FOR UPDATE` com **ordenação determinística de locks** (evita deadlock A→B / B→A) + `@Version` + `CHECK` constraint no banco |
 | Cliente reenvia a requisição após timeout e é cobrado duas vezes | **Idempotency-Key** com fingerprint SHA-256 do payload; duplicatas concorrentes resolvidas por `UNIQUE` constraint |
-| Evento "transferência concluída" se perde ou é publicado para uma transação que fez rollback | **Transactional Outbox** + relay com `FOR UPDATE SKIP LOCKED` (escala horizontalmente) e retentativas |
+| Evento "transferência concluída" se perde ou é publicado para uma transação que fez rollback | **Transactional Outbox** + relay com `FOR UPDATE SKIP LOCKED` (escala horizontalmente) publicando no **Kafka** (`acks=all`, producer idempotente) |
+| Kafka entrega a mesma mensagem duas vezes (*at-least-once*) | **Consumidor idempotente**: deduplicação por id do evento + `UNIQUE` no banco; retry com backoff exponencial e **dead letter topic** |
+| Usuário clica de novo em "Transferir" depois de um timeout | O front **reaproveita a mesma Idempotency-Key** no retry e só gera outra quando os dados mudam |
 | Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
 | Saldo em cache divergir do histórico | **Verificação de integridade** agendada + endpoint admin + métrica `ledgerpay.ledger.healthy` para alertas |
 | Arquitetura que se degrada com o tempo | Regras de camadas **testadas com ArchUnit** (o build falha se alguém violar) |
@@ -27,23 +35,26 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 - **Java 21**: records, sealed classes, pattern matching em `switch`, virtual threads
 - **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT), Validation, Actuator
 - **PostgreSQL 17** + **Flyway** (migrations versionadas, `ddl-auto=validate`)
+- **Apache Kafka** (Spring Kafka): eventos de transferência e notificações assíncronas
+- **Angular 22**: standalone components, signals, controle de fluxo `@if/@for`, interceptors funcionais, lazy loading
 - **Micrometer + Prometheus**: métricas de negócio (transferências por resultado, latência p50/p95/p99, outbox pendente)
 - **OpenAPI / Swagger UI**
-- **Testes**: JUnit 5, AssertJ, MockMvc, Testcontainers, ArchUnit, JaCoCo
+- **Testes (backend)**: JUnit 5, Mockito, AssertJ, MockMvc, Embedded Kafka, Testcontainers, ArchUnit, Awaitility, JaCoCo com quality gate
+- **Testes (frontend)**: Vitest + TestBed + HttpTestingController
 - **Docker** multi-stage com layered jar e usuário não-root, **GitHub Actions** CI
 
 ## Arquitetura
 
 ```mermaid
 flowchart LR
-    Client([Cliente HTTP]) -->|JWT| Web
+    Client([Angular SPA]) -->|JWT| Web
 
     subgraph LedgerPay
         Web[web<br/>Controllers, DTOs,<br/>RFC 9457 Problem Details]
         App[application<br/>TransferService, AccountService,<br/>AuthService, LedgerIntegrityService]
         Domain[domain<br/>Money, Account, Transfer,<br/>LedgerEntry, regras de negócio]
         Persistence[persistence<br/>Spring Data repositories]
-        Infra[infrastructure<br/>JWT, Outbox relay]
+        Infra[infrastructure<br/>JWT, Outbox relay,<br/>Kafka producer/consumer]
 
         Web --> App
         App --> Domain
@@ -54,7 +65,8 @@ flowchart LR
 
     Persistence --> DB[(PostgreSQL)]
     Infra --> DB
-    Infra -->|at-least-once| Broker[[EventPublisher<br/>Kafka / RabbitMQ / log]]
+    Infra -->|at-least-once| Broker[[Kafka<br/>ledgerpay.transfers]]
+    Broker -->|consumidor idempotente| Infra
     Prom[Prometheus] -->|/actuator/prometheus| Web
 ```
 
@@ -88,7 +100,7 @@ sequenceDiagram
         S->>DB: COMMIT
         S-->>C: 201 Created
     end
-    Note over DB: OutboxRelay publica os eventos<br/>de forma assíncrona (SKIP LOCKED)
+    Note over DB: OutboxRelay publica no Kafka (SKIP LOCKED)<br/>e o consumidor gera as notificações
 ```
 
 ### Modelo de dados
@@ -125,12 +137,14 @@ Depósitos são lançados contra uma **conta de liquidação do sistema** (`SYST
 
 ## Como rodar
 
-**Com Docker (app + PostgreSQL + Prometheus):**
+**Com Docker (front + API + PostgreSQL + Kafka + Prometheus):**
 
 ```bash
 docker compose up --build
 ```
 
+- Aplicação web: http://localhost:4200
+- Kafka UI: http://localhost:8090
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Métricas: http://localhost:8080/actuator/prometheus
 - Prometheus: http://localhost:9090
@@ -142,21 +156,38 @@ docker compose up --build
 ./mvnw spring-boot:run
 ```
 
+Sem Kafka, os eventos vão para o log (`EVENTS_PUBLISHER=log`, o padrão). Para usar Kafka, defina `EVENTS_PUBLISHER=kafka` e `KAFKA_BOOTSTRAP_SERVERS`.
+
+**Front em modo desenvolvimento** (o proxy encaminha `/api` para `localhost:8080`):
+
+```bash
+cd frontend
+npm install
+npm start
+```
+
 Exemplos de requisições prontas em [`docs/requests.http`](docs/requests.http).
 
 ## Testes
 
 ```bash
-./mvnw verify
+./mvnw verify                                  # backend: unitários, integração e quality gate
+cd frontend && npx ng test --watch=false       # frontend
 ```
+
+O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches** (JaCoCo, somando testes unitários e de integração).
 
 | Suíte | O que cobre |
 |---|---|
 | `MoneyTest`, `AccountTest` | Regras de domínio: precisão por moeda, overflow, saldo negativo, moedas diferentes |
+| `TransferServiceTest` (Mockito) | Ordem dos locks, replay idempotente, corrida de duplicatas, autorização e métricas, sem banco |
+| `AuthServiceTest`, `AccountServiceTest`, `NotificationServiceTest`, `OutboxRelayTest` (Mockito) | Login resistente a timing attack, isolamento de contas, consumidor idempotente, falha isolada no relay |
 | `TransferFlowIT` | Fluxo completo via HTTP: auth, depósito, transferência, extrato, idempotência, autorização, validação, outbox |
 | `ConcurrentTransfersIT` | **100 transferências simultâneas em sentidos opostos** sem deadlock nem perda; **30 saques concorrentes** sem estourar o saldo; **20 requisições duplicadas simultâneas** executadas uma única vez |
+| `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
 | `PostgresIT` | Migrations e fluxo real em PostgreSQL via Testcontainers (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
+| Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
 
@@ -172,6 +203,8 @@ Relatório de cobertura: `target/site/jacoco/index.html`.
 | `GET` | `/api/accounts/{id}/statement` | Extrato paginado |
 | `POST` | `/api/accounts/{id}/deposits` | Depósito (requer `Idempotency-Key`) |
 | `POST` | `/api/transfers` | Transferência (requer `Idempotency-Key`) |
+| `GET` | `/api/notifications` | Notificações geradas a partir dos eventos do Kafka |
+| `POST` | `/api/notifications/read-all` | Marca todas como lidas |
 | `GET` | `/api/admin/ledger/integrity` | Verificação dos invariantes contábeis (ADMIN) |
 
 Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
@@ -196,7 +229,8 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
 
 ## Próximos passos
 
-- Publisher Kafka real para o outbox
+- Notificações em tempo real com Server-Sent Events (hoje o front faz polling)
+- Testes end-to-end com Playwright
 - Rate limiting por usuário
 - Transferências entre moedas com tabela de câmbio
 - Refresh tokens e rotação da chave de assinatura (JWKS)
