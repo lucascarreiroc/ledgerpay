@@ -11,9 +11,20 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 
 > Toda movimentação gera exatamente dois lançamentos (um débito e um crédito). A soma de todos os lançamentos de uma moeda é sempre zero, e isso é verificado continuamente.
 
-| Painel | Extrato |
+| Painel do Lucas | Extrato com partidas dobradas |
 |---|---|
-| ![Painel com contas, transferência e depósito](docs/screenshots/dashboard.png) | ![Extrato com débitos e créditos](docs/screenshots/statement.png) |
+| ![Painel do Lucas com contas em BRL e USD](docs/screenshots/dashboard-lucas.png) | ![Extrato da conta BRL do Lucas](docs/screenshots/statement-lucas.png) |
+| **Notificações da Camila (via Kafka)** | **Notificações do Lucas** |
+| ![Painel da Camila com as notificações abertas](docs/screenshots/dashboard-camila.png) | ![Notificações do Lucas](docs/screenshots/notifications-lucas.png) |
+
+<details>
+<summary>Login e versão mobile</summary>
+
+| Login | Mobile |
+|---|---|
+| ![Tela de login](docs/screenshots/login.png) | <img src="docs/screenshots/mobile-lucas.png" alt="Painel no celular" width="300"> |
+
+</details>
 
 ---
 
@@ -166,7 +177,20 @@ npm install
 npm start
 ```
 
-Exemplos de requisições prontas em [`docs/requests.http`](docs/requests.http).
+### Dados de demonstração
+
+Com a aplicação rodando, este script cria dois usuários fictícios, contas, depósitos e transferências entre eles (é o cenário das capturas de tela acima):
+
+```bash
+./scripts/seed-demo.sh
+```
+
+| Usuário | Senha |
+|---|---|
+| `lucas@example.com` | `lucas-password` |
+| `camila@example.com` | `camila-password` |
+
+O script pode ser executado de novo sem duplicar dados. Exemplos de requisições avulsas em [`docs/requests.http`](docs/requests.http).
 
 ## Testes
 
