@@ -53,6 +53,21 @@ class NotificationServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void notificationsCarryTheEventTimeSoTheFeedStaysOrderedEvenIfConsumedOutOfOrder() {
+        givenAccounts(aliceAccount, bobAccount);
+        Instant occurredAt = Instant.parse("2026-01-01T10:00:00Z");
+        var event = new TransferCompletedEvent(UUID.randomUUID(), TransferKind.TRANSFER, aliceAccount.getId(),
+                bobAccount.getId(), 1_000, "BRL", occurredAt);
+
+        service.onTransferCompleted(eventId, event);
+
+        ArgumentCaptor<List<Notification>> saved = ArgumentCaptor.forClass(List.class);
+        verify(notifications).saveAll(saved.capture());
+        assertThat(saved.getValue()).extracting(Notification::getCreatedAt).containsOnly(occurredAt);
+    }
+
+    @Test
     void depositNotifiesOnlyTheAccountOwner() {
         Account system = Account.openSystemAccount("BRL");
         when(accounts.findById(bobAccount.getId())).thenReturn(Optional.of(bobAccount));

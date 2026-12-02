@@ -50,7 +50,7 @@ public class Notification {
     }
 
     public Notification(UUID userId, UUID eventId, NotificationType type, UUID transferId, UUID accountId,
-                        UUID counterpartyAccount, Money amount) {
+                        UUID counterpartyAccount, Money amount, Instant occurredAt) {
         this.id = UUID.randomUUID();
         this.userId = userId;
         this.eventId = eventId;
@@ -60,7 +60,8 @@ public class Notification {
         this.counterpartyAccount = counterpartyAccount;
         this.amountMinor = amount.amountMinor();
         this.currency = amount.currency();
-        this.createdAt = Instant.now();
+        // Event time, not processing time: Kafka partitions may be consumed out of order.
+        this.createdAt = occurredAt;
     }
 
     public void markRead() {

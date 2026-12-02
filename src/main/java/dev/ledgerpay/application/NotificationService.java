@@ -44,14 +44,14 @@ public class NotificationService {
         if (event.kind() == TransferKind.DEPOSIT) {
             ownerOf(event.destinationAccountId()).ifPresent(owner -> toCreate.add(new Notification(owner, eventId,
                     NotificationType.DEPOSIT_CONFIRMED, event.transferId(), event.destinationAccountId(), null,
-                    amount)));
+                    amount, event.occurredAt())));
         } else {
             ownerOf(event.sourceAccountId()).ifPresent(owner -> toCreate.add(new Notification(owner, eventId,
                     NotificationType.TRANSFER_SENT, event.transferId(), event.sourceAccountId(),
-                    event.destinationAccountId(), amount)));
+                    event.destinationAccountId(), amount, event.occurredAt())));
             ownerOf(event.destinationAccountId()).ifPresent(owner -> toCreate.add(new Notification(owner, eventId,
                     NotificationType.TRANSFER_RECEIVED, event.transferId(), event.destinationAccountId(),
-                    event.sourceAccountId(), amount)));
+                    event.sourceAccountId(), amount, event.occurredAt())));
         }
 
         List<Notification> fresh = toCreate.stream()
