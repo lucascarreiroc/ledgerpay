@@ -50,6 +50,10 @@ public class Account {
         return new Account(ownerId, AccountType.CUSTOMER, currency);
     }
 
+    public static Account openSystemAccount(String currency) {
+        return new Account(null, AccountType.SYSTEM, currency);
+    }
+
     public Money balance() {
         return new Money(balanceMinor, currency);
     }
