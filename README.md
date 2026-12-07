@@ -36,6 +36,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 | Cliente reenvia a requisição após timeout e é cobrado duas vezes | **Idempotency-Key** com fingerprint SHA-256 do payload; duplicatas concorrentes resolvidas por `UNIQUE` constraint |
 | Evento "transferência concluída" se perde ou é publicado para uma transação que fez rollback | **Transactional Outbox** + relay com `FOR UPDATE SKIP LOCKED` (escala horizontalmente) publicando no **Kafka** (`acks=all`, producer idempotente) |
 | Kafka entrega a mesma mensagem duas vezes (*at-least-once*) | **Consumidor idempotente**: deduplicação por id do evento + `UNIQUE` no banco; retry com backoff exponencial e **dead letter topic** |
+| Usuário precisa recarregar a página para ver que recebeu dinheiro | **Server-Sent Events**: a notificação e o novo saldo aparecem em menos de 1 s; reconexão automática com backoff exponencial e recarga do histórico |
 | Usuário clica de novo em "Transferir" depois de um timeout | O front **reaproveita a mesma Idempotency-Key** no retry e só gera outra quando os dados mudam |
 | Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
 | Saldo em cache divergir do histórico | **Verificação de integridade** agendada + endpoint admin + métrica `ledgerpay.ledger.healthy` para alertas |
@@ -47,6 +48,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 - **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT), Validation, Actuator
 - **PostgreSQL 17** + **Flyway** (migrations versionadas, `ddl-auto=validate`)
 - **Apache Kafka** (Spring Kafka): eventos de transferência e notificações assíncronas
+- **Server-Sent Events** (`SseEmitter`): notificações em tempo real, enviadas só depois do commit (`@TransactionalEventListener`)
 - **Angular 22**: standalone components, signals, controle de fluxo `@if/@for`, interceptors funcionais, lazy loading
 - **Micrometer + Prometheus**: métricas de negócio (transferências por resultado, latência p50/p95/p99, outbox pendente)
 - **OpenAPI / Swagger UI**
@@ -208,10 +210,11 @@ O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches
 | `AuthServiceTest`, `AccountServiceTest`, `NotificationServiceTest`, `OutboxRelayTest` (Mockito) | Login resistente a timing attack, isolamento de contas, consumidor idempotente, falha isolada no relay |
 | `TransferFlowIT` | Fluxo completo via HTTP: auth, depósito, transferência, extrato, idempotência, autorização, validação, outbox |
 | `ConcurrentTransfersIT` | **100 transferências simultâneas em sentidos opostos** sem deadlock nem perda; **30 saques concorrentes** sem estourar o saldo; **20 requisições duplicadas simultâneas** executadas uma única vez |
+| `NotificationStreamIT` | Stream SSE: a notificação chega ao usuário conectado, não vaza para outros usuários e exige autenticação |
 | `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
 | `PostgresIT` | Migrations e fluxo real em PostgreSQL via Testcontainers (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
-| Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry |
+| Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
 
@@ -228,6 +231,7 @@ Relatório de cobertura: `target/site/jacoco/index.html`.
 | `POST` | `/api/accounts/{id}/deposits` | Depósito (requer `Idempotency-Key`) |
 | `POST` | `/api/transfers` | Transferência (requer `Idempotency-Key`) |
 | `GET` | `/api/notifications` | Notificações geradas a partir dos eventos do Kafka |
+| `GET` | `/api/notifications/stream` | Stream SSE (`text/event-stream`) com cada notificação nova em tempo real |
 | `POST` | `/api/notifications/read-all` | Marca todas como lidas |
 | `GET` | `/api/admin/ledger/integrity` | Verificação dos invariantes contábeis (ADMIN) |
 
@@ -250,10 +254,10 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
 3. **Idempotência no mesmo banco da transação.** A chave é gravada junto com a transferência, então não existe janela em que o dinheiro se moveu mas a chave não foi registrada (ou o contrário).
 4. **Outbox em vez de publicar direto no broker.** Publicar dentro da transação acopla disponibilidade; publicar depois pode perder eventos. O outbox entrega *at-least-once*, e os consumidores deduplicam pelo id do evento.
 5. **`long` em unidades mínimas.** Evita `double` e simplifica agregações SQL. `Math.addExact` transforma overflow em erro explícito.
+6. **SSE em vez de WebSocket.** As notificações só vão do servidor para o cliente, então SSE basta: é HTTP comum, passa por proxies e tem reconexão simples. O front lê o stream com `fetch` em vez de `EventSource`, porque o `EventSource` não envia o header `Authorization` e o token na URL vazaria em logs. Limitação conhecida: as conexões ficam em memória, então com várias instâncias seria preciso um broadcast (Redis pub/sub ou um consumer group do Kafka por instância).
 
 ## Próximos passos
 
-- Notificações em tempo real com Server-Sent Events (hoje o front faz polling)
 - Testes end-to-end com Playwright
 - Rate limiting por usuário
 - Transferências entre moedas com tabela de câmbio

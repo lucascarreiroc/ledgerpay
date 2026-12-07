@@ -3,6 +3,7 @@ package dev.ledgerpay.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,12 +24,14 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 @ExtendWith(MockitoExtension.class)
 class NotificationServiceTest {
 
     @Mock NotificationRepository notifications;
     @Mock AccountRepository accounts;
+    @Mock ApplicationEventPublisher events;
     @InjectMocks NotificationService service;
 
     final UUID eventId = UUID.randomUUID();
@@ -86,6 +89,18 @@ class NotificationServiceTest {
 
         assertThat(created).isZero();
         verify(notifications).saveAll(List.of());
+        verify(events, never()).publishEvent(any());
+    }
+
+    @Test
+    void publishesTheNewNotificationsSoTheyCanBePushedToConnectedClients() {
+        givenAccounts(aliceAccount, bobAccount);
+
+        service.onTransferCompleted(eventId, event(TransferKind.TRANSFER, aliceAccount, bobAccount));
+
+        ArgumentCaptor<NotificationsCreated> published = ArgumentCaptor.forClass(NotificationsCreated.class);
+        verify(events).publishEvent(published.capture());
+        assertThat(published.getValue().notifications()).hasSize(2);
     }
 
     private void givenAccounts(Account... all) {

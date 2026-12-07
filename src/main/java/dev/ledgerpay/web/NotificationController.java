@@ -12,10 +12,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/notifications")
@@ -25,9 +27,11 @@ import org.springframework.web.bind.annotation.*;
 public class NotificationController {
 
     private final NotificationService notifications;
+    private final NotificationStream stream;
 
-    public NotificationController(NotificationService notifications) {
+    public NotificationController(NotificationService notifications, NotificationStream stream) {
         this.notifications = notifications;
+        this.stream = stream;
     }
 
     @GetMapping
@@ -37,6 +41,12 @@ public class NotificationController {
         UUID user = CurrentUser.id(jwt);
         return new NotificationsResponse(notifications.unreadCount(user),
                 notifications.latest(user, limit).stream().map(NotificationResponse::from).toList());
+    }
+
+    @GetMapping(path = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "Server-Sent Events stream: pushes each new notification as it is created")
+    public SseEmitter stream(@AuthenticationPrincipal Jwt jwt) {
+        return stream.subscribe(CurrentUser.id(jwt));
     }
 
     @PostMapping("/read-all")

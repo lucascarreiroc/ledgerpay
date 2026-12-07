@@ -1,10 +1,12 @@
 import { CurrencyPipe } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { shortId } from '../../core/idempotency';
 import { LedgerApi } from '../../core/ledger-api';
 import { Account, CURRENCIES, Currency } from '../../core/models';
+import { NotificationCenter } from '../../core/notification-center';
 import { describeError } from '../../core/problem';
 import { CopyButton } from '../../shared/copy-button';
 import { DepositForm } from './deposit-form';
@@ -98,6 +100,13 @@ export class Dashboard implements OnInit {
     }
     return [...sums].map(([currency, amount]) => ({ currency, amount }));
   });
+
+  constructor() {
+    // Money received from someone else shows up without reloading the page
+    inject(NotificationCenter)
+      .arrivals.pipe(takeUntilDestroyed())
+      .subscribe(() => this.reload());
+  }
 
   ngOnInit(): void {
     this.reload();

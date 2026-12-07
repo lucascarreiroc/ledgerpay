@@ -1,31 +1,27 @@
 import { CurrencyPipe, DatePipe } from '@angular/common';
-import { Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, EMPTY, switchMap, timer } from 'rxjs';
+import { Component, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { shortId } from '../core/idempotency';
-import { LedgerApi } from '../core/ledger-api';
-import { AppNotification, NotificationsFeed } from '../core/models';
+import { AppNotification } from '../core/models';
+import { NotificationCenter } from '../core/notification-center';
 
-/**
- * Notifications are produced asynchronously (outbox -> Kafka -> consumer), so the bell polls the API.
- * A WebSocket/SSE push would be the next step.
- */
+/** Notifications arrive in real time through Server-Sent Events (see NotificationCenter). */
 @Component({
   selector: 'app-notification-bell',
   imports: [CurrencyPipe, DatePipe],
   template: `
     <div class="bell">
       <button type="button" class="icon-button" (click)="toggle()" [attr.aria-expanded]="open()"
-              aria-label="Notificações">
+              [attr.aria-label]="'Notificações' + (center.connected() ? '' : ' (reconectando)')">
         🔔
-        @if (feed().unread > 0) {
-          <span class="count">{{ feed().unread }}</span>
+        @if (center.feed().unread > 0) {
+          <span class="count">{{ center.feed().unread }}</span>
         }
+        <span class="live" [class.on]="center.connected()" aria-hidden="true"></span>
       </button>
       @if (open()) {
         <div class="dropdown card">
           <h3>Notificações</h3>
-          @for (n of feed().items; track n.id) {
+          @for (n of center.feed().items; track n.id) {
             <div class="notification" [class.unread]="!n.read">
               <p>{{ text(n) }} <strong>{{ n.amount | currency: n.currency }}</strong>{{ suffix(n) }}</p>
               <small class="muted">{{ n.createdAt | date: 'dd/MM HH:mm' }}</small>
@@ -38,26 +34,22 @@ import { AppNotification, NotificationsFeed } from '../core/models';
     </div>
   `,
 })
-export class NotificationBell implements OnInit {
-  private readonly api = inject(LedgerApi);
-  private readonly destroyRef = inject(DestroyRef);
-
-  protected readonly feed = signal<NotificationsFeed>({ unread: 0, items: [] });
+export class NotificationBell implements OnInit, OnDestroy {
+  protected readonly center = inject(NotificationCenter);
   protected readonly open = signal(false);
 
   ngOnInit(): void {
-    timer(0, 5000)
-      .pipe(
-        switchMap(() => this.api.notifications().pipe(catchError(() => EMPTY))),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((feed) => this.feed.set(feed));
+    this.center.start();
+  }
+
+  ngOnDestroy(): void {
+    this.center.stop(); // the bell only exists while logged in
   }
 
   protected toggle(): void {
     this.open.update((v) => !v);
-    if (this.open() && this.feed().unread > 0) {
-      this.api.markNotificationsRead().subscribe(() => this.feed.update((f) => ({ ...f, unread: 0 })));
+    if (this.open()) {
+      this.center.markAllRead();
     }
   }
 

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,10 +25,13 @@ public class NotificationService {
 
     private final NotificationRepository notifications;
     private final AccountRepository accounts;
+    private final ApplicationEventPublisher events;
 
-    public NotificationService(NotificationRepository notifications, AccountRepository accounts) {
+    public NotificationService(NotificationRepository notifications, AccountRepository accounts,
+                               ApplicationEventPublisher events) {
         this.notifications = notifications;
         this.accounts = accounts;
+        this.events = events;
     }
 
     /**
@@ -62,6 +66,9 @@ public class NotificationService {
                     toCreate.size() - fresh.size());
         }
         notifications.saveAll(fresh);
+        if (!fresh.isEmpty()) {
+            events.publishEvent(new NotificationsCreated(fresh));
+        }
         return fresh.size();
     }
 
