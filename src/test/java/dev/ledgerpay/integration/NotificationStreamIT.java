@@ -72,6 +72,30 @@ class NotificationStreamIT extends ApiTestSupport {
         assertThat(bobStream.getResponse().getContentAsString()).doesNotContain("event:notification");
     }
 
+    /**
+     * Regression: moving money between two accounts of the same person creates "sent" and "received"
+     * notifications for the same user and event. A uniqueness rule of one notification per user and event
+     * rejected the second, so the Kafka consumer kept retrying that message and held back every other
+     * user's notifications on the partition until it went to the dead letter topic.
+     */
+    @Test
+    void transferBetweenOwnAccountsNotifiesBothSidesExactlyOnce() throws Exception {
+        String token = registerAndLogin();
+        String checking = openAccount(token, "BRL");
+        String savings = openAccount(token, "BRL");
+        UUID eventId = UUID.randomUUID();
+        var event = new TransferCompletedEvent(UUID.randomUUID(), TransferKind.TRANSFER,
+                UUID.fromString(checking), UUID.fromString(savings), 2_000, "BRL", Instant.now());
+
+        assertThat(notifications.onTransferCompleted(eventId, event)).isEqualTo(2);
+        assertThat(notifications.onTransferCompleted(eventId, event)).isZero(); // redelivery
+
+        var feed = getJson(token, "/api/notifications");
+        assertThat(feed.get("unread").asLong()).isEqualTo(2);
+        assertThat(feed.get("items").findValuesAsText("type"))
+                .containsExactlyInAnyOrder("TRANSFER_SENT", "TRANSFER_RECEIVED");
+    }
+
     @Test
     void requiresAuthentication() throws Exception {
         mvc.perform(get("/api/notifications/stream")).andExpect(status().isUnauthorized());

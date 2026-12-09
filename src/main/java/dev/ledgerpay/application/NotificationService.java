@@ -36,7 +36,9 @@ public class NotificationService {
 
     /**
      * Idempotent event handler: the same event may be delivered more than once (at-least-once), but it
-     * produces each notification only once thanks to the (event_id, user_id) check and unique constraint.
+     * produces each notification only once thanks to the (event_id, user_id, type) check and unique
+     * constraint. The type is part of the key because a transfer between two accounts of the same person
+     * notifies that person twice: once as sender and once as receiver.
      *
      * @return number of notifications created
      */
@@ -59,7 +61,7 @@ public class NotificationService {
         }
 
         List<Notification> fresh = toCreate.stream()
-                .filter(n -> !notifications.existsByEventIdAndUserId(eventId, n.getUserId()))
+                .filter(n -> !notifications.existsByEventIdAndUserIdAndType(eventId, n.getUserId(), n.getType()))
                 .toList();
         if (fresh.size() < toCreate.size()) {
             log.info("Event {} already processed, skipping {} duplicate notification(s)", eventId,

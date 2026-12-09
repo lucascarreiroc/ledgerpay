@@ -83,7 +83,7 @@ class NotificationServiceTest {
     @Test
     void redeliveredEventDoesNotDuplicateNotifications() {
         givenAccounts(aliceAccount, bobAccount);
-        when(notifications.existsByEventIdAndUserId(eq(eventId), any())).thenReturn(true);
+        when(notifications.existsByEventIdAndUserIdAndType(eq(eventId), any(), any())).thenReturn(true);
 
         int created = service.onTransferCompleted(eventId, event(TransferKind.TRANSFER, aliceAccount, bobAccount));
 
