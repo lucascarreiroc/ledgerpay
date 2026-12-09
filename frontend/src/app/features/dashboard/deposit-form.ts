@@ -14,8 +14,8 @@ import { describeError } from '../../core/problem';
     <form [formGroup]="form" (ngSubmit)="submit()">
       <div class="row">
         <label>
-          Conta
-          <select formControlName="accountId">
+          <span id="deposit-account-label">Conta</span>
+          <select formControlName="accountId" aria-labelledby="deposit-account-label">
             <option value="" disabled>Selecione</option>
             @for (account of accounts(); track account.id) {
               <option [value]="account.id">{{ account.currency }} {{ short(account.id) }}</option>

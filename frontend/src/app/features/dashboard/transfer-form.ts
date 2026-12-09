@@ -18,8 +18,9 @@ import { describeError } from '../../core/problem';
   template: `
     <form [formGroup]="form" (ngSubmit)="submit()">
       <label>
-        De
-        <select formControlName="sourceAccountId">
+        <!-- aria-labelledby: otherwise screen readers read the option texts as part of the label -->
+        <span id="transfer-source-label">De</span>
+        <select formControlName="sourceAccountId" aria-labelledby="transfer-source-label">
           <option value="" disabled>Selecione uma conta</option>
           @for (account of accounts(); track account.id) {
             <option [value]="account.id">
