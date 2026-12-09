@@ -1,12 +1,15 @@
 package dev.ledgerpay.domain;
 
 import jakarta.persistence.*;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
 /**
- * A transfer is an immutable record of money moving between two accounts. It always produces
- * exactly two ledger entries (one debit, one credit) of the same amount.
+ * A transfer is an immutable record of money moving between two accounts. Within one currency it produces
+ * two ledger entries (one debit, one credit) of the same amount. Across currencies it produces four: the
+ * source amount goes into the bank's FX account of the source currency, and the converted amount comes
+ * out of the FX account of the destination currency, so each currency still balances on its own.
  */
 @Entity
 @Table(name = "transfers")
@@ -33,6 +36,16 @@ public class Transfer {
 
     @Column(nullable = false, length = 3)
     private String currency;
+
+    /** Only set when the destination account is in another currency. */
+    @Column(name = "destination_amount_minor")
+    private Long destinationAmountMinor;
+
+    @Column(name = "destination_currency", length = 3)
+    private String destinationCurrency;
+
+    @Column(name = "exchange_rate", precision = 18, scale = ExchangeRate.MAX_SCALE)
+    private BigDecimal exchangeRate;
 
     @Column(length = 140)
     private String description;
@@ -67,8 +80,35 @@ public class Transfer {
         this.createdAt = Instant.now();
     }
 
+    /**
+     * Converts the amount before it reaches the destination. Called once, when the transfer is created,
+     * so the rate in force at that moment is the one recorded forever.
+     */
+    public Money convertWith(ExchangeRate rate) {
+        Money converted = rate.convert(amount());
+        this.destinationAmountMinor = converted.amountMinor();
+        this.destinationCurrency = converted.currency();
+        this.exchangeRate = rate.getRate();
+        return converted;
+    }
+
+    /** Debited from the source account. */
     public Money amount() {
         return new Money(amountMinor, currency);
+    }
+
+    /** Credited to the destination account: the converted amount, or the same amount within one currency. */
+    public Money destinationAmount() {
+        return isCrossCurrency() ? new Money(destinationAmountMinor, destinationCurrency) : amount();
+    }
+
+    public boolean isCrossCurrency() {
+        return destinationCurrency != null;
+    }
+
+    /** Null within one currency. */
+    public BigDecimal getExchangeRate() {
+        return exchangeRate == null ? null : exchangeRate.stripTrailingZeros();
     }
 
     public UUID getId() { return id; }

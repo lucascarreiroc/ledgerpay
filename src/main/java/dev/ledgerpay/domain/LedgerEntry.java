@@ -51,11 +51,20 @@ public class LedgerEntry {
     }
 
     public static LedgerEntry debit(Transfer transfer, Account account, Money balanceAfter) {
-        return new LedgerEntry(transfer.getId(), account.getId(), EntryDirection.DEBIT, transfer.amount(), balanceAfter);
+        return debit(transfer, account, transfer.amount(), balanceAfter);
     }
 
     public static LedgerEntry credit(Transfer transfer, Account account, Money balanceAfter) {
-        return new LedgerEntry(transfer.getId(), account.getId(), EntryDirection.CREDIT, transfer.amount(), balanceAfter);
+        return credit(transfer, account, transfer.amount(), balanceAfter);
+    }
+
+    /** For conversions, where each leg of the transfer has its own amount and currency. */
+    public static LedgerEntry debit(Transfer transfer, Account account, Money amount, Money balanceAfter) {
+        return new LedgerEntry(transfer.getId(), account.getId(), EntryDirection.DEBIT, amount, balanceAfter);
+    }
+
+    public static LedgerEntry credit(Transfer transfer, Account account, Money amount, Money balanceAfter) {
+        return new LedgerEntry(transfer.getId(), account.getId(), EntryDirection.CREDIT, amount, balanceAfter);
     }
 
     /** Signed amount: credits increase the balance, debits decrease it. */

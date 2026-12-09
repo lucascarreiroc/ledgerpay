@@ -40,8 +40,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             case CurrencyMismatchException e -> HttpStatus.UNPROCESSABLE_ENTITY;
             case InvalidAmountException e -> HttpStatus.UNPROCESSABLE_ENTITY;
             case InvalidTransferException e -> HttpStatus.UNPROCESSABLE_ENTITY;
+            case ExchangeRateUnavailableException e -> HttpStatus.UNPROCESSABLE_ENTITY;
+            case ExchangeRateChangedException e -> HttpStatus.CONFLICT;
         };
-        return problem(status, ex.code(), ex.getMessage());
+        ProblemDetail pd = problem(status, ex.code(), ex.getMessage());
+        if (ex instanceof ExchangeRateChangedException changed) {
+            pd.setProperty("currentRate", changed.currentRate());
+        }
+        return pd;
     }
 
     @ExceptionHandler(BadCredentialsException.class)

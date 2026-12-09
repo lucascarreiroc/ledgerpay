@@ -60,7 +60,12 @@ export async function loginThroughUi(page: Page, user: TestUser): Promise<void> 
 
 /** Formats like the app does (pt-BR), e.g. 1234.5 -> "R$ 1.234,50" with a non-breaking space. */
 export function brl(value: number): RegExp {
-  const formatted = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+  return money(value, 'BRL');
+}
+
+/** Matches a value as the app renders it in pt-BR, e.g. "US$ 9,00". */
+export function money(value: number, currency: 'BRL' | 'USD' | 'EUR'): RegExp {
+  const formatted = new Intl.NumberFormat('pt-BR', { style: 'currency', currency }).format(value);
   const escaped = formatted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // "R$" contains a regex special char
   return new RegExp(escaped.replace(/\s/g, '\\s'));
 }

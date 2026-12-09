@@ -1,11 +1,11 @@
-import { CurrencyPipe } from '@angular/common';
+import { CurrencyPipe, DecimalPipe } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { shortId } from '../../core/idempotency';
 import { LedgerApi } from '../../core/ledger-api';
-import { Account, CURRENCIES, Currency } from '../../core/models';
+import { Account, CURRENCIES, Currency, ExchangeRate } from '../../core/models';
 import { NotificationCenter } from '../../core/notification-center';
 import { describeError } from '../../core/problem';
 import { CopyButton } from '../../shared/copy-button';
@@ -14,7 +14,7 @@ import { TransferForm } from './transfer-form';
 
 @Component({
   selector: 'app-dashboard',
-  imports: [CurrencyPipe, FormsModule, RouterLink, TransferForm, DepositForm, CopyButton],
+  imports: [CurrencyPipe, DecimalPipe, FormsModule, RouterLink, TransferForm, DepositForm, CopyButton],
   template: `
     <header class="page-header">
       <div>
@@ -71,7 +71,12 @@ import { TransferForm } from './transfer-form';
       <section class="grid-2">
         <article class="card">
           <h2>Transferir</h2>
-          <app-transfer-form [accounts]="accounts()" (transferred)="reload()" />
+          <app-transfer-form
+            [accounts]="accounts()"
+            [rates]="rates()"
+            (transferred)="reload()"
+            (ratesStale)="loadRates()"
+          />
         </article>
         <article class="card">
           <h2>Depositar</h2>
@@ -79,6 +84,21 @@ import { TransferForm } from './transfer-form';
           <app-deposit-form [accounts]="accounts()" (deposited)="reload()" />
         </article>
       </section>
+
+      @if (rates().length > 0) {
+        <section class="card rates" aria-labelledby="rates-title">
+          <h2 id="rates-title">Câmbio</h2>
+          <p class="muted small">Quanto 1 unidade da moeda de origem compra. A diferença entre ida e volta é o spread.</p>
+          <ul>
+            @for (r of rates(); track r.base + r.quote) {
+              <li>
+                <span class="mono">1 {{ r.base }} → {{ r.quote }}</span>
+                <strong>{{ r.rate | number: '1.2-8' }}</strong>
+              </li>
+            }
+          </ul>
+        </section>
+      }
     }
   `,
 })
@@ -86,6 +106,7 @@ export class Dashboard implements OnInit {
   private readonly api = inject(LedgerApi);
 
   protected readonly accounts = signal<Account[]>([]);
+  protected readonly rates = signal<ExchangeRate[]>([]);
   protected readonly loading = signal(true);
   protected readonly opening = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -110,6 +131,15 @@ export class Dashboard implements OnInit {
 
   ngOnInit(): void {
     this.reload();
+    this.loadRates();
+  }
+
+  /** Rates are optional for the page: without them, conversions still work, just without a preview. */
+  protected loadRates(): void {
+    this.api.exchangeRates().subscribe({
+      next: (rates) => this.rates.set(rates),
+      error: () => this.rates.set([]),
+    });
   }
 
   protected reload(): void {

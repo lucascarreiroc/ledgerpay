@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import {
   Account,
   Currency,
+  ExchangeRate,
   LedgerEntry,
   NotificationsFeed,
   Page,
@@ -45,6 +46,10 @@ export class LedgerApi {
     return this.http.post<Transfer>('/api/transfers', request, {
       headers: { 'Idempotency-Key': idempotencyKey },
     });
+  }
+
+  exchangeRates(): Observable<ExchangeRate[]> {
+    return this.http.get<ExchangeRate[]>('/api/exchange-rates');
   }
 
   notifications(): Observable<NotificationsFeed> {

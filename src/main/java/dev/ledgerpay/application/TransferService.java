@@ -2,12 +2,18 @@ package dev.ledgerpay.application;
 
 import dev.ledgerpay.domain.*;
 import dev.ledgerpay.persistence.AccountRepository;
+import dev.ledgerpay.persistence.ExchangeRateRepository;
 import dev.ledgerpay.persistence.LedgerEntryRepository;
 import dev.ledgerpay.persistence.TransferRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,8 +28,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Guarantees:
  * <ul>
  *   <li><b>Atomicity</b>: transfer, both ledger entries, balance updates and the outbox event are committed together.</li>
- *   <li><b>Isolation</b>: both accounts are locked with {@code SELECT ... FOR UPDATE} in ascending id order,
- *       which serializes concurrent transfers on the same accounts and makes deadlocks impossible.</li>
+ *   <li><b>Isolation</b>: every account the transfer touches (two, or four with a currency conversion) is
+ *       locked with {@code SELECT ... FOR UPDATE} in ascending id order, which serializes concurrent
+ *       transfers on the same accounts and makes deadlocks impossible.</li>
+ *   <li><b>Balanced per currency</b>: a conversion goes through the bank's FX account of each currency,
+ *       so the debits and credits of every currency still add up to zero.</li>
  *   <li><b>Idempotency</b>: a retried request with the same Idempotency-Key returns the original result;
  *       a concurrent duplicate is caught by a unique constraint and resolved to the winner's result.</li>
  * </ul>
@@ -36,16 +45,19 @@ public class TransferService {
     private final AccountRepository accounts;
     private final TransferRepository transfers;
     private final LedgerEntryRepository entries;
+    private final ExchangeRateRepository rates;
     private final DomainEventRecorder events;
     private final TransactionTemplate tx;
     private final MeterRegistry meters;
     private final Timer transferTimer;
 
     public TransferService(AccountRepository accounts, TransferRepository transfers, LedgerEntryRepository entries,
-                           DomainEventRecorder events, PlatformTransactionManager txManager, MeterRegistry meters) {
+                           ExchangeRateRepository rates, DomainEventRecorder events,
+                           PlatformTransactionManager txManager, MeterRegistry meters) {
         this.accounts = accounts;
         this.transfers = transfers;
         this.entries = entries;
+        this.rates = rates;
         this.events = events;
         this.tx = new TransactionTemplate(txManager);
         this.meters = meters;
@@ -84,14 +96,25 @@ public class TransferService {
             throw new InvalidTransferException("Source and destination accounts must be different");
         }
 
-        // Deterministic lock ordering prevents deadlocks between A->B and B->A transfers.
-        List<UUID> lockOrder = sourceId.compareTo(destinationId) < 0
-                ? List.of(sourceId, destinationId)
-                : List.of(destinationId, sourceId);
-        Account first = lock(lockOrder.get(0));
-        Account second = lock(lockOrder.get(1));
-        Account source = first.getId().equals(sourceId) ? first : second;
-        Account destination = source == first ? second : first;
+        // An account's currency never changes, so it is safe to read before locking (id-only projection,
+        // nothing enters the persistence context). It decides whether two or four accounts get locked.
+        String destinationCurrency = accounts.findCurrencyById(destinationId)
+                .orElseThrow(() -> new AccountNotFoundException(destinationId));
+        Money amount = command.amount();
+        Optional<Conversion> conversion = destinationCurrency.equals(amount.currency())
+                ? Optional.empty()
+                : Optional.of(prepareConversion(command, destinationCurrency));
+
+        // Deterministic lock ordering over every touched account prevents deadlocks, including between
+        // A->B and B->A transfers and between conversions sharing the FX accounts.
+        SortedSet<UUID> lockOrder = new TreeSet<>(List.of(sourceId, destinationId));
+        conversion.ifPresent(c -> lockOrder.addAll(List.of(c.fxIn(), c.fxOut())));
+        Map<UUID, Account> locked = new HashMap<>();
+        for (UUID id : lockOrder) {
+            locked.put(id, lock(id));
+        }
+        Account source = locked.get(sourceId);
+        Account destination = locked.get(destinationId);
 
         // Re-check after acquiring locks: a duplicate may have committed while we were waiting.
         Optional<TransferResult> previous = findPrevious(command, fingerprint);
@@ -100,25 +123,61 @@ public class TransferService {
         }
 
         authorize(command, source, destination);
-
-        Money amount = command.amount();
-        if (!amount.currency().equals(source.getCurrency()) || !amount.currency().equals(destination.getCurrency())) {
-            throw new CurrencyMismatchException(source.getCurrency(), amount.currency() + "/" + destination.getCurrency());
+        if (!amount.currency().equals(source.getCurrency())) {
+            throw new CurrencyMismatchException(source.getCurrency(), amount.currency());
         }
 
         Transfer transfer = new Transfer(command.kind(), command.requestedBy(), sourceId, destinationId, amount,
                 command.description(), command.idempotencyKey(), fingerprint);
-        transfers.saveAndFlush(transfer);
-
-        Money sourceBalance = source.debit(amount);
-        Money destinationBalance = destination.credit(amount);
-        entries.saveAll(List.of(
-                LedgerEntry.debit(transfer, source, sourceBalance),
-                LedgerEntry.credit(transfer, destination, destinationBalance)));
+        List<LedgerEntry> legs;
+        if (conversion.isEmpty()) {
+            transfers.saveAndFlush(transfer);
+            legs = List.of(
+                    LedgerEntry.debit(transfer, source, source.debit(amount)),
+                    LedgerEntry.credit(transfer, destination, destination.credit(amount)));
+        } else {
+            Conversion c = conversion.get();
+            Money converted = transfer.convertWith(c.rate());
+            transfers.saveAndFlush(transfer);
+            Account fxIn = locked.get(c.fxIn());
+            Account fxOut = locked.get(c.fxOut());
+            legs = List.of(
+                    LedgerEntry.debit(transfer, source, amount, source.debit(amount)),
+                    LedgerEntry.credit(transfer, fxIn, amount, fxIn.credit(amount)),
+                    LedgerEntry.debit(transfer, fxOut, converted, fxOut.debit(converted)),
+                    LedgerEntry.credit(transfer, destination, converted, destination.credit(converted)));
+        }
+        entries.saveAll(legs);
 
         events.record("Transfer", transfer.getId(), TransferCompletedEvent.from(transfer));
-        log.info("Transfer {} completed: {} {} -> {}", transfer.getId(), amount, sourceId, destinationId);
+        log.info("Transfer {} completed: {} {} -> {} {}", transfer.getId(), amount, sourceId,
+                transfer.destinationAmount(), destinationId);
         return new TransferResult(transfer, false);
+    }
+
+    /** Validates the conversion and finds the FX accounts, before any lock is taken. */
+    private Conversion prepareConversion(TransferCommand command, String destinationCurrency) {
+        String sourceCurrency = command.amount().currency();
+        if (command.kind() == TransferKind.DEPOSIT) {
+            throw new CurrencyMismatchException(destinationCurrency, sourceCurrency);
+        }
+        ExchangeRate rate = rates.find(sourceCurrency, destinationCurrency)
+                .orElseThrow(() -> new ExchangeRateUnavailableException(sourceCurrency, destinationCurrency));
+        BigDecimal expected = command.expectedExchangeRate();
+        if (expected != null && !rate.hasRate(expected)) {
+            throw new ExchangeRateChangedException(sourceCurrency, destinationCurrency, expected, rate.getRate());
+        }
+        return new Conversion(rate, fxAccount(sourceCurrency), fxAccount(destinationCurrency));
+    }
+
+    private UUID fxAccount(String currency) {
+        return accounts.findIdsByTypeAndCurrency(AccountType.FX, currency).stream()
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("No FX account for " + currency));
+    }
+
+    /** @param fxIn receives the source currency; {@code fxOut} pays out the destination currency */
+    private record Conversion(ExchangeRate rate, UUID fxIn, UUID fxOut) {
     }
 
     private UUID resolveSource(TransferCommand command) {
@@ -141,7 +200,7 @@ public class TransferService {
             case DEPOSIT -> AccountService.requireOwnership(destination, command.requestedBy());
             case TRANSFER -> {
                 AccountService.requireOwnership(source, command.requestedBy());
-                if (destination.getType() == AccountType.SYSTEM) {
+                if (destination.getType() != AccountType.CUSTOMER) {
                     throw new InvalidTransferException("Transfers to system accounts are not allowed");
                 }
             }

@@ -6,7 +6,8 @@ package dev.ledgerpay.domain;
 public abstract sealed class DomainException extends RuntimeException
         permits AccountNotFoundException, CurrencyMismatchException, InsufficientFundsException,
         InvalidAmountException, InvalidTransferException, IdempotencyConflictException,
-        AccessDeniedToAccountException, EmailAlreadyRegisteredException {
+        AccessDeniedToAccountException, EmailAlreadyRegisteredException, ExchangeRateUnavailableException,
+        ExchangeRateChangedException {
 
     protected DomainException(String message) {
         super(message);

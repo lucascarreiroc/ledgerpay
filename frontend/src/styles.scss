@@ -88,6 +88,12 @@ button.primary:hover:not(:disabled) { background: var(--primary-hover); }
 .link-button { border: 0; background: none; padding: 0; color: var(--primary); font-weight: 500; font-size: .85rem; }
 .icon-button { border: 0; background: none; padding: 6px; font-size: 1.15rem; position: relative; }
 
+.conversion { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; font-size: .9rem; }
+
+.rates { margin-top: 16px; }
+.rates ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.rates li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+
 .alert { margin: 0; padding: 10px 12px; border-radius: 8px; font-size: .9rem; }
 .alert.error { background: var(--error-bg); color: var(--debit); }
 .alert.success { background: var(--success-bg); color: var(--credit); }

@@ -75,4 +75,71 @@ describe('TransferForm', () => {
     component.submit();
     http.expectNone('/api/transfers');
   });
+
+  describe('between currencies', () => {
+    const OWN_USD: Account = {
+      id: '33333333-3333-4333-8333-333333333333',
+      currency: 'USD',
+      balance: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+    };
+    const RATES = [
+      { base: 'BRL' as const, quote: 'USD' as const, rate: 0.18, updatedAt: '2026-01-01T00:00:00Z' },
+      { base: 'USD' as const, quote: 'BRL' as const, rate: 5.45, updatedAt: '2026-01-01T00:00:00Z' },
+    ];
+
+    beforeEach(() => {
+      fixture.componentRef.setInput('accounts', [SOURCE, OWN_USD]);
+      fixture.componentRef.setInput('rates', RATES);
+    });
+
+    function preview(): string | null {
+      fixture.detectChanges();
+      const el = fixture.nativeElement.querySelector('[data-testid="conversion"]') as HTMLElement | null;
+      return el?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+    }
+
+    it('previews the converted amount for an own account in another currency', () => {
+      component.form.setValue({ sourceAccountId: SOURCE.id, destinationAccountId: OWN_USD.id, amount: 50, description: '' });
+
+      // Locale-independent: the app renders "US$ 9,00" in pt-BR, tests run in en-US.
+      expect(preview()).toMatch(/^Chega ≈ .*9[.,]00 na conta de destino\./);
+      expect(preview()).toContain('1 BRL = 0.18 USD');
+    });
+
+    it('sends the rate the user saw, so the server can refuse a different one', () => {
+      component.form.setValue({ sourceAccountId: SOURCE.id, destinationAccountId: OWN_USD.id, amount: 50, description: '' });
+      component.submit();
+
+      const req = http.expectOne('/api/transfers');
+      expect(req.request.body.expectedExchangeRate).toBe(0.18);
+      req.flush({ id: 't', amount: 50, currency: 'BRL', destinationAmount: 9, destinationCurrency: 'USD', exchangeRate: 0.18 });
+    });
+
+    it('shows no preview and sends no rate within one currency', () => {
+      fill(10);
+      expect(preview()).toBeNull();
+      component.submit();
+
+      const req = http.expectOne('/api/transfers');
+      expect(req.request.body).not.toHaveProperty('expectedExchangeRate');
+      req.flush({ id: 't', amount: 10, currency: 'BRL' });
+    });
+
+    it('asks for fresh rates when the server says the rate changed', () => {
+      let stale = 0;
+      component.ratesStale.subscribe(() => stale++);
+      component.form.setValue({ sourceAccountId: SOURCE.id, destinationAccountId: OWN_USD.id, amount: 50, description: '' });
+      component.submit();
+
+      http.expectOne('/api/transfers').flush(
+        { code: 'exchange-rate-changed', currentRate: 0.17 },
+        { status: 409, statusText: 'Conflict' },
+      );
+
+      expect(stale).toBe(1);
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('A cotação mudou');
+    });
+  });
 });

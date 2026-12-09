@@ -12,6 +12,8 @@ const MESSAGES: Record<string, string> = {
   'invalid-transfer': 'Transferência inválida.',
   'invalid-amount': 'Valor inválido.',
   'lock-timeout': 'A conta está ocupada no momento. Tente novamente.',
+  'exchange-rate-changed': 'A cotação mudou enquanto você preenchia. Confira o novo valor e envie de novo.',
+  'exchange-rate-unavailable': 'Não há cotação para converter entre essas moedas.',
 };
 
 /** Turns any API error into a message the user can understand. */

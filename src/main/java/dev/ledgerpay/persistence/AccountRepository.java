@@ -30,4 +30,11 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
      */
     @Query("select a.id from Account a where a.type = :type and a.currency = :currency order by a.createdAt")
     List<UUID> findIdsByTypeAndCurrency(@Param("type") AccountType type, @Param("currency") String currency);
+
+    /**
+     * Currency only, for the same reason as {@link #findIdsByTypeAndCurrency}: the transfer needs to know
+     * which accounts it will lock before locking them, without loading any of them unlocked.
+     */
+    @Query("select a.currency from Account a where a.id = :id")
+    Optional<String> findCurrencyById(@Param("id") UUID id);
 }

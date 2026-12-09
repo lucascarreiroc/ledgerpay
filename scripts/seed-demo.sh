@@ -53,6 +53,7 @@ deposit "$CAMILA" "$CAMILA_BRL" 800.00 BRL
 transfer "$LUCAS" "$LUCAS_BRL" "$CAMILA_BRL" 150.00 "Aluguel da quadra"
 transfer "$CAMILA" "$CAMILA_BRL" "$LUCAS_BRL" 42.90 "Pizza de sexta"
 transfer "$LUCAS" "$LUCAS_BRL" "$CAMILA_BRL" 89.90 "Presente de aniversário"
+transfer "$LUCAS" "$LUCAS_BRL" "$LUCAS_USD" 500.00 "Reserva em dólar"  # BRL -> USD pela cotação do dia
 
 echo "Done."
 echo "  lucas@example.com  / lucas-password   (BRL $LUCAS_BRL, USD $LUCAS_USD)"

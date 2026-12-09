@@ -39,7 +39,9 @@ public class TransferController {
 
     @PostMapping
     @Operation(summary = "Transfer money from one of my accounts to any account",
-            description = "Safe to retry: repeating a request with the same Idempotency-Key returns the original "
+            description = "The amount is in the source account's currency. If the destination account is in "
+                    + "another currency, the amount is converted at the current rate (see /api/exchange-rates). "
+                    + "Safe to retry: repeating a request with the same Idempotency-Key returns the original "
                     + "transfer with header Idempotent-Replayed: true. Reusing a key with a different body returns 409.")
     public ResponseEntity<TransferResponse> transfer(
             @AuthenticationPrincipal Jwt jwt,
@@ -48,7 +50,7 @@ public class TransferController {
             @Valid @RequestBody TransferRequest request) {
         var command = new TransferCommand(CurrentUser.id(jwt), TransferKind.TRANSFER, request.sourceAccountId(),
                 request.destinationAccountId(), Money.of(request.amount(), request.currency()),
-                request.description(), key);
+                request.description(), key, request.expectedExchangeRate());
         return toResponse(transferService.execute(command));
     }
 

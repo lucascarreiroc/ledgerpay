@@ -55,9 +55,10 @@ public class NotificationService {
             ownerOf(event.sourceAccountId()).ifPresent(owner -> toCreate.add(new Notification(owner, eventId,
                     NotificationType.TRANSFER_SENT, event.transferId(), event.sourceAccountId(),
                     event.destinationAccountId(), amount, event.occurredAt())));
+            // The receiver is told what arrived in their account, which differs after a conversion.
             ownerOf(event.destinationAccountId()).ifPresent(owner -> toCreate.add(new Notification(owner, eventId,
                     NotificationType.TRANSFER_RECEIVED, event.transferId(), event.destinationAccountId(),
-                    event.sourceAccountId(), amount, event.occurredAt())));
+                    event.sourceAccountId(), event.receivedAmount(), event.occurredAt())));
         }
 
         List<Notification> fresh = toCreate.stream()

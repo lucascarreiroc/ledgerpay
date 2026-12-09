@@ -96,4 +96,27 @@ class PostgresIT extends ApiTestSupport {
         assertThat(jdbc.queryForObject("select count(*) from rate_limit_buckets where id like 'api:live-%'",
                 Integer.class)).isEqualTo(1);
     }
+
+    @Test
+    void conversionOnPostgresKeepsEveryCurrencyBalanced() throws Exception {
+        String alice = registerAndLogin();
+        String bob = registerAndLogin();
+        String from = openAccount(alice, "BRL");
+        String to = openAccount(bob, "EUR");
+        deposit(alice, from, "40.00");
+
+        transfer(alice, UUID.randomUUID().toString(), from, to, "20.00").andExpect(status().isCreated());
+
+        assertThat(getJson(bob, "/api/accounts/" + to).get("balance").decimalValue()).isEqualByComparingTo("3.30");
+        var row = jdbc.queryForMap("select destination_amount_minor, destination_currency, exchange_rate"
+                + " from transfers where destination_account_id = ?::uuid", to);
+        assertThat(row.get("destination_amount_minor")).isEqualTo(330L);
+        assertThat(row.get("destination_currency")).isEqualTo("EUR");
+        assertThat((java.math.BigDecimal) row.get("exchange_rate")).isEqualByComparingTo("0.165");
+        assertThat(integrity.check().healthy()).isTrue();
+        // The new CHECK constraint still protects customer balances.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                "update accounts set balance_minor = -1 where id = ?::uuid", to))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
 }

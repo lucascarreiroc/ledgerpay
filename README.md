@@ -39,6 +39,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 | Usuário precisa recarregar a página para ver que recebeu dinheiro | **Server-Sent Events**: a notificação e o novo saldo aparecem em menos de 1 s; reconexão automática com backoff exponencial e recarga do histórico |
 | Script disparando transferências em loop, ou robô testando senhas | **Rate limiting por usuário** com token bucket (Bucket4j): orçamento separado para movimentar dinheiro, para o resto da API e para tentativas de login por e-mail; buckets no **PostgreSQL**, compartilhados por todas as réplicas; `429` com `Retry-After` |
 | Usuário clica de novo em "Transferir" depois de um timeout | O front **reaproveita a mesma Idempotency-Key** no retry e só gera outra quando os dados mudam |
+| Transferir de uma conta em reais para uma em dólares sem "criar" ou "sumir" dinheiro no ledger | **Câmbio com contas de posição FX**: a transferência gera 4 lançamentos (cliente → FX-BRL, FX-USD → cliente), então débitos e créditos fecham em zero **em cada moeda**; cotação gravada na transferência; arredondamento *half-even*; o cliente envia a cotação que viu e recebe `409` se ela mudou |
 | Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
 | Saldo em cache divergir do histórico | **Verificação de integridade** agendada + endpoint admin + métrica `ledgerpay.ledger.healthy` para alertas |
 | Arquitetura que se degrada com o tempo | Regras de camadas **testadas com ArchUnit** (o build falha se alguém violar) |
@@ -224,9 +225,10 @@ O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches
 | `NotificationStreamIT` | Stream SSE: a notificação chega ao usuário conectado, não vaza para outros usuários e exige autenticação |
 | `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
 | `RateLimitingIT`, `Bucket4jRateLimiterTest` | `429` com `Retry-After`, cabeçalhos `X-RateLimit-*` e corpo RFC 9457; orçamentos separados por usuário e por tipo de requisição; bloqueio de login por e-mail **antes** do BCrypt; recarga do bucket com relógio simulado; *fail-open* se o armazenamento cair |
-| `PostgresIT` | Migrations, fluxo real e **buckets de rate limiting** em PostgreSQL via Testcontainers, incluindo a limpeza dos expirados (roda no CI) |
+| `ExchangeRateTest`, `CurrencyConversionIT` | Conversão com arredondamento *half-even*, valor que viraria zero recusado, 4 lançamentos pelas contas FX, cotação alterada → `409` sem mover dinheiro, só admin altera cotação, **50 conversões simultâneas em sentidos opostos** sem deadlock e com o ledger fechando em cada moeda |
+| `PostgresIT` | Migrations, fluxo real, **conversão de moeda** e **buckets de rate limiting** em PostgreSQL via Testcontainers, incluindo a limpeza dos expirados (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
-| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **tentativas seguidas de senha bloqueadas mesmo com a senha certa**; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
+| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **tentativas seguidas de senha bloqueadas mesmo com a senha certa**; **conversão BRL → USD com prévia e cotação**; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
 | Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
@@ -242,7 +244,9 @@ Relatório de cobertura: `target/site/jacoco/index.html`.
 | `GET` | `/api/accounts/{id}` | Detalhe e saldo |
 | `GET` | `/api/accounts/{id}/statement` | Extrato paginado |
 | `POST` | `/api/accounts/{id}/deposits` | Depósito (requer `Idempotency-Key`) |
-| `POST` | `/api/transfers` | Transferência (requer `Idempotency-Key`) |
+| `POST` | `/api/transfers` | Transferência (requer `Idempotency-Key`); converte se a conta de destino for de outra moeda |
+| `GET` | `/api/exchange-rates` | Cotações atuais |
+| `PUT` | `/api/admin/exchange-rates/{base}/{quote}` | Cria ou altera uma cotação (ADMIN) |
 | `GET` | `/api/notifications` | Notificações geradas a partir dos eventos do Kafka |
 | `GET` | `/api/notifications/stream` | Stream SSE (`text/event-stream`) com cada notificação nova em tempo real |
 | `POST` | `/api/notifications/read-all` | Marca todas como lidas |
@@ -259,6 +263,26 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
   "code": "insufficient-funds"
 }
 ```
+
+### Transferências entre moedas
+
+O valor é sempre informado na moeda da conta de origem. Se a conta de destino for de outra moeda, o dinheiro passa pelas contas de posição de câmbio do banco:
+
+| Lançamento | Conta | Valor |
+|---|---|---|
+| Débito | Conta BRL do cliente | R$ 50,00 |
+| Crédito | FX-BRL (banco) | R$ 50,00 |
+| Débito | FX-USD (banco) | US$ 9,00 |
+| Crédito | Conta USD do destinatário | US$ 9,00 |
+
+Assim o ledger continua fechando em zero em cada moeda, e o saldo das contas FX mostra a exposição cambial do banco. A resposta traz as duas pontas:
+
+```json
+{ "amount": 50.00, "currency": "BRL",
+  "destinationAmount": 9.00, "destinationCurrency": "USD", "exchangeRate": 0.18, ... }
+```
+
+Cada direção tem sua própria cotação (BRL→USD não é o inverso de USD→BRL; a diferença é o spread). O front envia `expectedExchangeRate` com a cotação mostrada na prévia; se um admin alterou a cotação nesse meio tempo, a API responde `409 exchange-rate-changed` com a cotação nova, e nada é movimentado.
 
 ### Rate limiting
 
@@ -294,7 +318,8 @@ Os limites são configuráveis em `ledgerpay.rate-limit.*`. A métrica `ledgerpa
 
 7. **Rate limiting por usuário, não por IP.** Atrás de NAT ou de uma rede corporativa, muitos usuários compartilham o mesmo IP, e um atacante troca de IP com facilidade. A chave é o `sub` do JWT, e o login usa o e-mail, porque ainda não há usuário autenticado. O login é verificado **antes** do BCrypt, então tentativas recusadas não gastam CPU. Os buckets ficam no PostgreSQL (`SELECT ... FOR UPDATE` por bucket) para valer em todas as réplicas sem adicionar Redis à stack; linhas ociosas são apagadas por um job com `SKIP LOCKED`. Se o armazenamento falhar, a requisição passa (*fail-open*) e a falha é contada: o rate limiting protege capacidade e não deve derrubar a API. Contrapartida conhecida: quem sabe o e-mail de alguém pode atrasar o login dessa pessoa por alguns minutos; o próximo passo seria combinar e-mail + IP e exigir CAPTCHA em vez de bloquear.
 
+8. **Câmbio por contas de posição, não por "lançamento desbalanceado".** Um débito em BRL contra um crédito em USD quebraria o invariante "débitos = créditos" por moeda, e a verificação de integridade deixaria de servir. Com as contas FX, cada moeda fecha sozinha. As 4 contas são travadas na mesma ordem por id de sempre, o que mantém a garantia de não haver deadlock. A moeda de destino é lida antes do lock por uma projeção só com a coluna `currency`: ela nunca muda e, por ser projeção, não coloca a entidade no cache do Hibernate (a causa do bug corrigido no commit `4d005c0`). Limitação conhecida: as contas FX são linhas muito disputadas; em volume alto, o caminho seria dividi-las em várias contas por moeda.
+
 ## Próximos passos
 
-- Transferências entre moedas com tabela de câmbio
 - Refresh tokens e rotação da chave de assinatura (JWKS)

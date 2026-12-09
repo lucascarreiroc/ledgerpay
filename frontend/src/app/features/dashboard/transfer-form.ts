@@ -1,11 +1,11 @@
-import { CurrencyPipe } from '@angular/common';
+import { CurrencyPipe, DecimalPipe } from '@angular/common';
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { finalize } from 'rxjs';
 import { newIdempotencyKey, shortId, UUID_PATTERN } from '../../core/idempotency';
 import { LedgerApi } from '../../core/ledger-api';
-import { Account, Transfer } from '../../core/models';
+import { Account, ExchangeRate, Transfer } from '../../core/models';
 import { describeError } from '../../core/problem';
 
 /**
@@ -14,7 +14,7 @@ import { describeError } from '../../core/problem';
  */
 @Component({
   selector: 'app-transfer-form',
-  imports: [ReactiveFormsModule, CurrencyPipe],
+  imports: [ReactiveFormsModule, CurrencyPipe, DecimalPipe],
   template: `
     <form [formGroup]="form" (ngSubmit)="submit()">
       <label>
@@ -41,6 +41,8 @@ import { describeError } from '../../core/problem';
         </datalist>
         @if (form.controls.destinationAccountId.touched && form.controls.destinationAccountId.invalid) {
           <small class="field-error">Informe um ID de conta válido.</small>
+        } @else {
+          <small class="muted">Se a conta de destino for de outra moeda, o valor é convertido pela cotação atual.</small>
         }
       </label>
 
@@ -55,12 +57,24 @@ import { describeError } from '../../core/problem';
         </label>
       </div>
 
+      @if (conversion(); as c) {
+        <p class="conversion" data-testid="conversion">
+          @if (c.estimate !== null) {
+            Chega ≈ <strong>{{ c.estimate | currency: c.to }}</strong> na conta de destino.
+          }
+          <span class="muted">1 {{ c.from }} = {{ c.rate | number: '1.2-8' }} {{ c.to }}</span>
+        </p>
+      }
+
       @if (error()) {
         <p class="alert error" role="alert">{{ error() }}</p>
       }
       @if (lastTransfer(); as t) {
         <p class="alert success" role="status">
           Transferência de {{ t.amount | currency: t.currency }} realizada.
+          @if (t.exchangeRate) {
+            Chegaram {{ t.destinationAmount | currency: t.destinationCurrency }}.
+          }
         </p>
       }
 
@@ -74,7 +88,10 @@ export class TransferForm {
   private readonly api = inject(LedgerApi);
 
   readonly accounts = input.required<Account[]>();
+  readonly rates = input<ExchangeRate[]>([]);
   readonly transferred = output<Transfer>();
+  /** The server rejected the rate shown: the parent should reload the rates. */
+  readonly ratesStale = output<void>();
 
   protected readonly submitting = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -89,9 +106,32 @@ export class TransferForm {
   });
 
   private readonly sourceId = toSignal(this.form.controls.sourceAccountId.valueChanges, { initialValue: '' });
+  private readonly destinationId = toSignal(this.form.controls.destinationAccountId.valueChanges, {
+    initialValue: '',
+  });
+  private readonly amount = toSignal(this.form.controls.amount.valueChanges, { initialValue: null });
   protected readonly currency = computed(
     () => this.accounts().find((a) => a.id === this.sourceId())?.currency ?? null,
   );
+
+  /**
+   * Preview when sending to one of the user's own accounts in another currency (other people's account
+   * currencies are not visible to us). The server does the real, exactly rounded conversion.
+   */
+  protected readonly conversion = computed(() => {
+    const from = this.currency();
+    const to = this.accounts().find((a) => a.id === this.destinationId().trim())?.currency;
+    if (!from || !to || from === to) {
+      return null;
+    }
+    const rate = this.rates().find((r) => r.base === from && r.quote === to)?.rate;
+    if (rate === undefined) {
+      return null;
+    }
+    const amount = this.amount();
+    const estimate = amount && amount > 0 ? Math.round(amount * rate * 100) / 100 : null;
+    return { from, to, rate, estimate };
+  });
 
   /** Exposed for tests. */
   idempotencyKey = newIdempotencyKey();
@@ -106,6 +146,7 @@ export class TransferForm {
 
   submit(): void {
     const currency = this.currency();
+    const expectedExchangeRate = this.conversion()?.rate;
     const { sourceAccountId, destinationAccountId, amount, description } = this.form.getRawValue();
     if (this.form.invalid || !currency || amount === null) {
       this.form.markAllAsTouched();
@@ -117,7 +158,14 @@ export class TransferForm {
     this.lastTransfer.set(null);
     this.api
       .transfer(
-        { sourceAccountId, destinationAccountId, amount, currency, description: description || undefined },
+        {
+          sourceAccountId,
+          destinationAccountId,
+          amount,
+          currency,
+          description: description || undefined,
+          ...(expectedExchangeRate !== undefined ? { expectedExchangeRate } : {}),
+        },
         this.idempotencyKey,
       )
       .pipe(finalize(() => this.submitting.set(false)))
@@ -127,7 +175,12 @@ export class TransferForm {
           this.transferred.emit(transfer);
           this.form.patchValue({ amount: null, description: '' }); // also rotates the key
         },
-        error: (err) => this.error.set(describeError(err)),
+        error: (err) => {
+          this.error.set(describeError(err));
+          if (err?.error?.code === 'exchange-rate-changed') {
+            this.ratesStale.emit();
+          }
+        },
       });
   }
 }

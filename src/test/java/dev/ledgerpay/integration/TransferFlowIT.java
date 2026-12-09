@@ -2,6 +2,7 @@ package dev.ledgerpay.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 
@@ -111,9 +113,25 @@ class TransferFlowIT extends ApiTestSupport {
     }
 
     @Test
-    void rejectsCurrencyMismatch() throws Exception {
+    void rejectsAnAmountInAnotherCurrencyThanTheSourceAccount() throws Exception {
         String bobUsd = openAccount(bob, "USD");
-        transfer(alice, UUID.randomUUID().toString(), aliceAccount, bobUsd, "1")
+        mvc.perform(post("/api/transfers").header("Authorization", "Bearer " + alice)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceAccountId":"%s","destinationAccountId":"%s","amount":1,"currency":"USD"}
+                                """.formatted(aliceAccount, bobUsd)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("currency-mismatch"));
+    }
+
+    @Test
+    void depositsAreNotConverted() throws Exception {
+        String aliceUsd = openAccount(alice, "USD");
+        mvc.perform(post("/api/accounts/{id}/deposits", aliceUsd).header("Authorization", "Bearer " + alice)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":10,\"currency\":\"BRL\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code").value("currency-mismatch"));
     }

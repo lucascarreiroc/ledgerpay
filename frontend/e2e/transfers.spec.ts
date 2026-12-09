@@ -1,4 +1,4 @@
-import { brl, expect, loginThroughUi, test } from './support';
+import { brl, expect, loginThroughUi, money, test } from './support';
 
 test.describe('Contas e transferências', () => {
   test('abre conta, deposita, transfere e confere o extrato', async ({ page, api }) => {
@@ -74,5 +74,33 @@ test.describe('Contas e transferências', () => {
 
     await expect(transfer.getByText('Informe um ID de conta válido.')).toBeVisible();
     await expect(transfer.getByRole('button', { name: 'Transferir' })).toBeDisabled();
+  });
+
+  test('converte entre moedas mostrando a prévia e a cotação', async ({ page, api }) => {
+    const user = await api.createUser('cambio');
+    const reais = await api.openAccount(user, 'BRL');
+    const dolares = await api.openAccount(user, 'USD');
+    await api.deposit(user, reais, 100);
+
+    await loginThroughUi(page, user);
+    await expect(page.getByRole('heading', { name: 'Câmbio' })).toBeVisible();
+
+    const transfer = page.locator('app-transfer-form');
+    await transfer.getByLabel('De', { exact: true }).selectOption(reais);
+    await transfer.getByLabel('Para (ID da conta)').fill(dolares);
+    await transfer.getByRole('spinbutton', { name: /^Valor/ }).fill('50');
+
+    // Cotação semeada: 1 BRL = 0,18 USD
+    const preview = transfer.getByTestId('conversion');
+    await expect(preview).toContainText(money(9, 'USD'));
+    await expect(preview).toContainText('1 BRL = 0,18 USD');
+
+    await transfer.getByRole('button', { name: 'Transferir' }).click();
+    await expect(transfer.getByRole('status')).toContainText(`Chegaram`);
+    await expect(transfer.getByRole('status')).toContainText(money(9, 'USD'));
+
+    expect(await api.balance(user, reais)).toBe(50);
+    expect(await api.balance(user, dolares)).toBe(9);
+    await expect(page.locator('.account:not(.new-account)').filter({ hasText: 'USD' })).toContainText(money(9, 'USD'));
   });
 });
