@@ -16,3 +16,14 @@ ledgerpay:
     password: admin-password
   outbox:
     relay-enabled: false
+  # H2 cannot host the PostgreSQL bucket store, and the concurrency tests deliberately fire hundreds
+  # of requests per user. RateLimitingIT and PostgresIT override these to test the limits themselves.
+  rate-limit:
+    store: memory
+    policies:
+      login:
+        capacity: 10000
+      payments:
+        capacity: 10000
+      api:
+        capacity: 10000

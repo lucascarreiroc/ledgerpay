@@ -34,6 +34,30 @@ test.describe('Autenticação', () => {
     await expect(page).toHaveURL(/\/login$/);
   });
 
+  test('bloqueia tentativas seguidas de senha, mesmo quando a senha certa chega depois', async ({ page, api }) => {
+    const user = await api.createUser(); // já usa 1 das 5 tentativas de login da conta
+
+    await page.goto('/login');
+    await page.getByLabel('E-mail').fill(user.email);
+    const password = page.getByLabel('Senha');
+    const submit = page.getByRole('button', { name: 'Entrar' }).last();
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await password.fill(`senha-errada-${attempt}`);
+      const response = page.waitForResponse('**/api/auth/login');
+      await submit.click();
+      expect((await response).status()).toBe(401);
+    }
+
+    await password.fill(user.password);
+    const blocked = page.waitForResponse('**/api/auth/login');
+    await submit.click();
+    expect((await blocked).status()).toBe(429);
+    await expect(page.getByRole('alert')).toHaveText(
+      /^Muitas tentativas seguidas\. Aguarde \d+ (segundos|minutos?) e tente de novo\.$/,
+    );
+    await expect(page).toHaveURL(/\/login$/);
+  });
+
   test('não deixa cadastrar o mesmo e-mail duas vezes', async ({ page, api }) => {
     const user = await api.createUser();
 

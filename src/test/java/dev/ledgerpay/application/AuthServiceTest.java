@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,13 +29,16 @@ class AuthServiceTest {
     @Mock UserRepository users;
     @Mock PasswordEncoder encoder;
     @Mock TokenIssuer tokenIssuer;
+    @Mock RateLimiter rateLimiter;
 
     AuthService service;
 
     @BeforeEach
     void setUp() {
         when(encoder.encode("timing-attack-mitigation")).thenReturn("dummy-hash");
-        service = new AuthService(users, encoder, tokenIssuer);
+        service = new AuthService(users, encoder, tokenIssuer, rateLimiter);
+        lenient().when(rateLimiter.tryAcquire(eq(RateLimitPolicy.LOGIN), anyString()))
+                .thenReturn(RateLimitDecision.allowed(5, 4));
     }
 
     @Test
@@ -87,5 +91,18 @@ class AuthServiceTest {
         assertThatThrownBy(() -> service.login("ghost@example.com", "whatever"))
                 .isInstanceOf(BadCredentialsException.class);
         verify(encoder).matches(eq("whatever"), eq("dummy-hash"));
+    }
+
+    @Test
+    void loginOverTheLimitIsRejectedBeforeAnyPasswordCheck() {
+        when(rateLimiter.tryAcquire(RateLimitPolicy.LOGIN, "alice@example.com"))
+                .thenReturn(RateLimitDecision.rejected(5, 42));
+
+        assertThatThrownBy(() -> service.login("Alice@Example.com", "password123"))
+                .isInstanceOf(RateLimitExceededException.class)
+                .satisfies(e -> assertThat(((RateLimitExceededException) e).decision().retryAfterSeconds())
+                        .isEqualTo(42));
+        verify(users, never()).findByEmail(anyString());
+        verify(encoder, never()).matches(anyString(), anyString());
     }
 }

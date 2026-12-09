@@ -55,6 +55,22 @@ ledgerpay:
     max-attempts: 10
   integrity:
     check-interval: PT5M
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    # "postgres" (shared by every replica) or "memory" (single instance)
+    store: ${RATE_LIMIT_STORE:postgres}
+    cleanup-interval: PT5M
+    # Token buckets: "capacity" requests in a burst, fully refilled every "refill-period"
+    policies:
+      login:
+        capacity: 5
+        refill-period: PT5M
+      payments:
+        capacity: 20
+        refill-period: PT1M
+      api:
+        capacity: 120
+        refill-period: PT1M
 
 management:
   endpoints:

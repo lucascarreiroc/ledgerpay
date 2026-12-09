@@ -1,16 +1,21 @@
 package dev.ledgerpay.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.ledgerpay.application.LedgerIntegrityService;
+import dev.ledgerpay.infrastructure.ratelimit.ExpiredBucketCleanup;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -23,6 +28,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Testcontainers(disabledWithoutDocker = true)
+@TestPropertySource(properties = {
+        // The production bucket store, which H2 cannot host.
+        "ledgerpay.rate-limit.store=postgres",
+        "ledgerpay.rate-limit.policies.payments.capacity=3",
+})
 class PostgresIT extends ApiTestSupport {
 
     @Container
@@ -31,6 +41,12 @@ class PostgresIT extends ApiTestSupport {
 
     @Autowired
     LedgerIntegrityService integrity;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    ExpiredBucketCleanup cleanup;
 
     @Test
     void endToEndTransferOnPostgres() throws Exception {
@@ -44,5 +60,40 @@ class PostgresIT extends ApiTestSupport {
 
         assertThat(getJson(bob, "/api/accounts/" + to).get("balance").decimalValue()).isEqualByComparingTo("20.00");
         assertThat(integrity.check().healthy()).isTrue();
+    }
+
+    @Test
+    void rateLimitBucketsLiveInPostgresSoEveryReplicaSharesThem() throws Exception {
+        String alice = registerAndLogin();
+        String account = openAccount(alice, "BRL");
+        for (int i = 0; i < 3; i++) {
+            deposit(alice, account, "1.00");
+        }
+
+        mvc.perform(post("/api/accounts/{id}/deposits", account).header("Authorization", "Bearer " + alice)
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":1.00,\"currency\":\"BRL\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "20"));
+
+        Integer rows = jdbc.queryForObject(
+                "select count(*) from rate_limit_buckets where id like 'payments:%' and state is not null"
+                        + " and expires_at > extract(epoch from now()) * 1000", Integer.class);
+        assertThat(rows).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void cleanupDeletesOnlyExpiredBuckets() {
+        long now = System.currentTimeMillis();
+        jdbc.update("insert into rate_limit_buckets(id, state, expires_at) values (?, null, ?), (?, null, ?)",
+                "api:expired-" + UUID.randomUUID(), now - 60_000, "api:live-" + UUID.randomUUID(), now + 60_000);
+
+        assertThat(cleanup.removeExpired()).isGreaterThanOrEqualTo(1);
+
+        assertThat(jdbc.queryForObject("select count(*) from rate_limit_buckets where expires_at < ?",
+                Integer.class, now)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from rate_limit_buckets where id like 'api:live-%'",
+                Integer.class)).isEqualTo(1);
     }
 }

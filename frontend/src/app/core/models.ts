@@ -72,4 +72,6 @@ export interface Problem {
   detail?: string;
   code?: string;
   errors?: Record<string, string>;
+  /** Sent with 429 rate-limit-exceeded. */
+  retryAfterSeconds?: number;
 }

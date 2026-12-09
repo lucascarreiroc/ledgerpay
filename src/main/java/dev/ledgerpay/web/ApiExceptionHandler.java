@@ -1,5 +1,6 @@
 package dev.ledgerpay.web;
 
+import dev.ledgerpay.application.RateLimitExceededException;
 import dev.ledgerpay.domain.*;
 import jakarta.validation.ConstraintViolationException;
 import java.net.URI;
@@ -46,6 +47,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(BadCredentialsException.class)
     ProblemDetail handleBadCredentials(BadCredentialsException ex) {
         return problem(HttpStatus.UNAUTHORIZED, "invalid-credentials", ex.getMessage());
+    }
+
+    @ExceptionHandler(RateLimitExceededException.class)
+    ResponseEntity<ProblemDetail> handleRateLimit(RateLimitExceededException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .headers(RateLimitProblems.headers(ex.decision()))
+                .body(RateLimitProblems.problem(ex.decision()));
     }
 
     @ExceptionHandler(PessimisticLockingFailureException.class)

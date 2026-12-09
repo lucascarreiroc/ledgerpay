@@ -37,6 +37,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 | Evento "transferência concluída" se perde ou é publicado para uma transação que fez rollback | **Transactional Outbox** + relay com `FOR UPDATE SKIP LOCKED` (escala horizontalmente) publicando no **Kafka** (`acks=all`, producer idempotente) |
 | Kafka entrega a mesma mensagem duas vezes (*at-least-once*) | **Consumidor idempotente**: deduplicação por id do evento + `UNIQUE` no banco; retry com backoff exponencial e **dead letter topic** |
 | Usuário precisa recarregar a página para ver que recebeu dinheiro | **Server-Sent Events**: a notificação e o novo saldo aparecem em menos de 1 s; reconexão automática com backoff exponencial e recarga do histórico |
+| Script disparando transferências em loop, ou robô testando senhas | **Rate limiting por usuário** com token bucket (Bucket4j): orçamento separado para movimentar dinheiro, para o resto da API e para tentativas de login por e-mail; buckets no **PostgreSQL**, compartilhados por todas as réplicas; `429` com `Retry-After` |
 | Usuário clica de novo em "Transferir" depois de um timeout | O front **reaproveita a mesma Idempotency-Key** no retry e só gera outra quando os dados mudam |
 | Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
 | Saldo em cache divergir do histórico | **Verificação de integridade** agendada + endpoint admin + métrica `ledgerpay.ledger.healthy` para alertas |
@@ -48,6 +49,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 - **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT), Validation, Actuator
 - **PostgreSQL 17** + **Flyway** (migrations versionadas, `ddl-auto=validate`)
 - **Apache Kafka** (Spring Kafka): eventos de transferência e notificações assíncronas
+- **Bucket4j**: rate limiting com token bucket guardado no PostgreSQL (ou em memória)
 - **Server-Sent Events** (`SseEmitter`): notificações em tempo real, enviadas só depois do commit (`@TransactionalEventListener`)
 - **Angular 22**: standalone components, signals, controle de fluxo `@if/@for`, interceptors funcionais, lazy loading
 - **Micrometer + Prometheus**: métricas de negócio (transferências por resultado, latência p50/p95/p99, outbox pendente)
@@ -221,9 +223,10 @@ O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches
 | `ConcurrentTransfersIT` | **100 transferências simultâneas em sentidos opostos** sem deadlock nem perda; **30 saques concorrentes** sem estourar o saldo; **20 requisições duplicadas simultâneas** executadas uma única vez |
 | `NotificationStreamIT` | Stream SSE: a notificação chega ao usuário conectado, não vaza para outros usuários e exige autenticação |
 | `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
-| `PostgresIT` | Migrations e fluxo real em PostgreSQL via Testcontainers (roda no CI) |
+| `RateLimitingIT`, `Bucket4jRateLimiterTest` | `429` com `Retry-After`, cabeçalhos `X-RateLimit-*` e corpo RFC 9457; orçamentos separados por usuário e por tipo de requisição; bloqueio de login por e-mail **antes** do BCrypt; recarga do bucket com relógio simulado; *fail-open* se o armazenamento cair |
+| `PostgresIT` | Migrations, fluxo real e **buckets de rate limiting** em PostgreSQL via Testcontainers, incluindo a limpeza dos expirados (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
-| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
+| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **tentativas seguidas de senha bloqueadas mesmo com a senha certa**; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
 | Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
@@ -257,6 +260,29 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
 }
 ```
 
+### Rate limiting
+
+Cada usuário tem orçamentos independentes (token bucket: permite rajadas e recarrega aos poucos):
+
+| Orçamento | Chave | Padrão | Aplica-se a |
+|---|---|---|---|
+| `payments` | id do usuário (JWT) | 20 por minuto | `POST /api/transfers`, `POST /api/accounts/{id}/deposits` |
+| `api` | id do usuário (JWT) | 120 por minuto | demais rotas autenticadas |
+| `login` | e-mail | 5 a cada 5 minutos | `POST /api/auth/login` |
+
+Toda resposta autenticada traz `X-RateLimit-Limit` e `X-RateLimit-Remaining`. Ao estourar:
+
+```http
+HTTP/1.1 429
+Retry-After: 59
+Content-Type: application/problem+json
+
+{"type":"https://ledgerpay.dev/problems/rate-limit-exceeded","status":429,
+ "code":"rate-limit-exceeded","retryAfterSeconds":59, ...}
+```
+
+Os limites são configuráveis em `ledgerpay.rate-limit.*`. A métrica `ledgerpay_rate_limit_requests_total{policy,outcome}` mostra no Prometheus quanto foi aceito, recusado ou deixado passar por erro.
+
 ## Decisões de design
 
 1. **Lock pessimista em vez de só otimista.** Em contas muito disputadas, o lock otimista gera tempestades de retry. `FOR UPDATE` serializa apenas as transações que tocam as mesmas contas; a ordenação por id torna deadlocks impossíveis. O `@Version` continua como rede de segurança.
@@ -266,8 +292,9 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
 5. **`long` em unidades mínimas.** Evita `double` e simplifica agregações SQL. `Math.addExact` transforma overflow em erro explícito.
 6. **SSE em vez de WebSocket.** As notificações só vão do servidor para o cliente, então SSE basta: é HTTP comum, passa por proxies e tem reconexão simples. O front lê o stream com `fetch` em vez de `EventSource`, porque o `EventSource` não envia o header `Authorization` e o token na URL vazaria em logs. Limitação conhecida: as conexões ficam em memória, então com várias instâncias seria preciso um broadcast (Redis pub/sub ou um consumer group do Kafka por instância).
 
+7. **Rate limiting por usuário, não por IP.** Atrás de NAT ou de uma rede corporativa, muitos usuários compartilham o mesmo IP, e um atacante troca de IP com facilidade. A chave é o `sub` do JWT, e o login usa o e-mail, porque ainda não há usuário autenticado. O login é verificado **antes** do BCrypt, então tentativas recusadas não gastam CPU. Os buckets ficam no PostgreSQL (`SELECT ... FOR UPDATE` por bucket) para valer em todas as réplicas sem adicionar Redis à stack; linhas ociosas são apagadas por um job com `SKIP LOCKED`. Se o armazenamento falhar, a requisição passa (*fail-open*) e a falha é contada: o rate limiting protege capacidade e não deve derrubar a API. Contrapartida conhecida: quem sabe o e-mail de alguém pode atrasar o login dessa pessoa por alguns minutos; o próximo passo seria combinar e-mail + IP e exigir CAPTCHA em vez de bloquear.
+
 ## Próximos passos
 
-- Rate limiting por usuário
 - Transferências entre moedas com tabela de câmbio
 - Refresh tokens e rotação da chave de assinatura (JWKS)

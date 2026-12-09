@@ -28,8 +28,22 @@ export function describeError(error: unknown): string {
       .map(([field, message]) => `${field}: ${message}`)
       .join(' · ');
   }
+  if (problem.code === 'rate-limit-exceeded') {
+    return `Muitas tentativas seguidas. Aguarde ${waitTime(problem.retryAfterSeconds)} e tente de novo.`;
+  }
   if (problem.code && MESSAGES[problem.code]) {
     return MESSAGES[problem.code];
   }
   return problem.detail ?? 'Algo deu errado. Tente novamente.';
+}
+
+function waitTime(seconds: number | undefined): string {
+  if (!seconds || seconds < 1) {
+    return 'um pouco';
+  }
+  if (seconds < 60) {
+    return seconds === 1 ? '1 segundo' : `${seconds} segundos`;
+  }
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? '1 minuto' : `${minutes} minutos`;
 }
