@@ -23,5 +23,11 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 
     List<Account> findByOwnerIdOrderByCreatedAtAsc(UUID ownerId);
 
-    Optional<Account> findFirstByTypeAndCurrency(AccountType type, String currency);
+    /**
+     * Returns only the id, on purpose: loading the entity here would put it in the persistence context
+     * unlocked, and the later {@link #findByIdForUpdate} would hand back that cached copy with a stale
+     * {@code @Version} instead of the row it just locked.
+     */
+    @Query("select a.id from Account a where a.type = :type and a.currency = :currency order by a.createdAt")
+    List<UUID> findIdsByTypeAndCurrency(@Param("type") AccountType type, @Param("currency") String currency);
 }

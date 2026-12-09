@@ -132,7 +132,7 @@ class TransferServiceTest {
     @Test
     void depositsAreDebitedFromTheSystemSettlementAccount() {
         Account system = Account.openSystemAccount("BRL");
-        when(accounts.findFirstByTypeAndCurrency(AccountType.SYSTEM, "BRL")).thenReturn(Optional.of(system));
+        when(accounts.findIdsByTypeAndCurrency(AccountType.SYSTEM, "BRL")).thenReturn(List.of(system.getId()));
         givenLockable(system, bobAccount);
         givenNoPreviousTransfer();
 

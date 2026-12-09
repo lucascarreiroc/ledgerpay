@@ -54,6 +54,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 - **OpenAPI / Swagger UI**
 - **Testes (backend)**: JUnit 5, Mockito, AssertJ, MockMvc, Embedded Kafka, Testcontainers, ArchUnit, Awaitility, JaCoCo com quality gate
 - **Testes (frontend)**: Vitest + TestBed + HttpTestingController
+- **Testes end-to-end**: Playwright contra a stack completa no Docker, rodando no CI a cada push
 - **Docker** multi-stage com layered jar e usuário não-root, **GitHub Actions** CI
 
 ## Arquitetura
@@ -201,6 +202,14 @@ O script pode ser executado de novo sem duplicar dados. Exemplos de requisiçõe
 cd frontend && npx ng test --watch=false       # frontend
 ```
 
+**End-to-end** (com a stack rodando via `docker compose up`):
+
+```bash
+cd frontend
+npx playwright install chromium   # só na primeira vez
+npm run e2e                       # relatório: npm run e2e:report
+```
+
 O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches** (JaCoCo, somando testes unitários e de integração).
 
 | Suíte | O que cobre |
@@ -214,6 +223,7 @@ O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches
 | `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
 | `PostgresIT` | Migrations e fluxo real em PostgreSQL via Testcontainers (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
+| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
 | Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
@@ -258,7 +268,6 @@ Erros seguem o padrão **RFC 9457 (Problem Details)** com um `code` estável:
 
 ## Próximos passos
 
-- Testes end-to-end com Playwright
 - Rate limiting por usuário
 - Transferências entre moedas com tabela de câmbio
 - Refresh tokens e rotação da chave de assinatura (JWKS)

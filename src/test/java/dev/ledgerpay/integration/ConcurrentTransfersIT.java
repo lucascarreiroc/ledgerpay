@@ -119,6 +119,37 @@ class ConcurrentTransfersIT extends ApiTestSupport {
         assertThat(accounts.findById(aliceAcc).orElseThrow().balance().amountMinor()).isEqualTo(9_300);
     }
 
+    /**
+     * Every deposit debits the same system settlement account, so concurrent deposits from different
+     * customers all contend for that one row. Regression: the system account used to be loaded into the
+     * persistence context before being locked, so the lock returned a stale {@code @Version} and the
+     * update failed with an optimistic-locking error (HTTP 500) whenever two deposits overlapped.
+     */
+    @Test
+    void concurrentDepositsFromManyCustomersAllSucceed() throws Exception {
+        int customers = 8;
+        int depositsEach = 5;
+        List<UUID> accountIds = new ArrayList<>();
+        List<Callable<Object>> tasks = new ArrayList<>();
+        for (int c = 0; c < customers; c++) {
+            String token = registerAndLogin();
+            UUID owner = userId(token);
+            UUID account = UUID.fromString(openAccount(token, "BRL"));
+            accountIds.add(account);
+            for (int i = 0; i < depositsEach; i++) {
+                tasks.add(() -> transfers.execute(new TransferCommand(owner, TransferKind.DEPOSIT, null, account,
+                        Money.of(new java.math.BigDecimal("2.00"), "BRL"), null, UUID.randomUUID().toString())));
+            }
+        }
+
+        runConcurrently(tasks);
+
+        for (UUID account : accountIds) {
+            assertThat(accounts.findById(account).orElseThrow().balance()).isEqualTo(new Money(1_000, "BRL"));
+        }
+        assertThat(integrity.check().healthy()).isTrue();
+    }
+
     private static TransferCommand cmd(UUID user, UUID from, UUID to, String amount, String key) {
         return new TransferCommand(user, TransferKind.TRANSFER, from, to,
                 Money.of(new java.math.BigDecimal(amount), "BRL"), null, key);

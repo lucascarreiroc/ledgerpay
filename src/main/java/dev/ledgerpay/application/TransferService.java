@@ -123,8 +123,10 @@ public class TransferService {
 
     private UUID resolveSource(TransferCommand command) {
         if (command.kind() == TransferKind.DEPOSIT) {
-            return accounts.findFirstByTypeAndCurrency(AccountType.SYSTEM, command.amount().currency())
-                    .map(Account::getId)
+            // Resolve the id only; the account itself is loaded by the locking query below.
+            return accounts.findIdsByTypeAndCurrency(AccountType.SYSTEM, command.amount().currency())
+                    .stream()
+                    .findFirst()
                     .orElseThrow(() -> new InvalidTransferException(
                             "Deposits in " + command.amount().currency() + " are not supported"));
         }
