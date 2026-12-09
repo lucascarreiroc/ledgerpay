@@ -38,6 +38,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 | Kafka entrega a mesma mensagem duas vezes (*at-least-once*) | **Consumidor idempotente**: deduplicação por id do evento + `UNIQUE` no banco; retry com backoff exponencial e **dead letter topic** |
 | Usuário precisa recarregar a página para ver que recebeu dinheiro | **Server-Sent Events**: a notificação e o novo saldo aparecem em menos de 1 s; reconexão automática com backoff exponencial e recarga do histórico |
 | Script disparando transferências em loop, ou robô testando senhas | **Rate limiting por usuário** com token bucket (Bucket4j): orçamento separado para movimentar dinheiro, para o resto da API e para tentativas de login por e-mail; buckets no **PostgreSQL**, compartilhados por todas as réplicas; `429` com `Retry-After` |
+| Token de acesso roubado vale por muito tempo; trocar a chave de assinatura desloga todo mundo | **Access token de 15 min (RS256)** renovado por **refresh token rotativo**: cada um vale uma vez, e reutilizar um já usado **revoga a sessão inteira**; chaves de assinatura **trocadas todo dia sem derrubar ninguém** e publicadas em **JWKS** |
 | Usuário clica de novo em "Transferir" depois de um timeout | O front **reaproveita a mesma Idempotency-Key** no retry e só gera outra quando os dados mudam |
 | Transferir de uma conta em reais para uma em dólares sem "criar" ou "sumir" dinheiro no ledger | **Câmbio com contas de posição FX**: a transferência gera 4 lançamentos (cliente → FX-BRL, FX-USD → cliente), então débitos e créditos fecham em zero **em cada moeda**; cotação gravada na transferência; arredondamento *half-even*; o cliente envia a cotação que viu e recebe `409` se ela mudou |
 | Erros de arredondamento com `double` | Valores em **unidades mínimas (`long`)**, `Math.addExact` contra overflow, validação de casas decimais por moeda (ISO-4217) |
@@ -47,7 +48,7 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 ## Stack
 
 - **Java 21**: records, sealed classes, pattern matching em `switch`, virtual threads
-- **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT), Validation, Actuator
+- **Spring Boot 3.5**: Web, Data JPA, Security (OAuth2 Resource Server / JWT RS256 com JWKS), Validation, Actuator
 - **PostgreSQL 17** + **Flyway** (migrations versionadas, `ddl-auto=validate`)
 - **Apache Kafka** (Spring Kafka): eventos de transferência e notificações assíncronas
 - **Bucket4j**: rate limiting com token bucket guardado no PostgreSQL (ou em memória)
@@ -219,17 +220,19 @@ O build **falha se a cobertura cair abaixo de 85% das linhas ou 70% dos branches
 |---|---|
 | `MoneyTest`, `AccountTest` | Regras de domínio: precisão por moeda, overflow, saldo negativo, moedas diferentes |
 | `TransferServiceTest` (Mockito) | Ordem dos locks, replay idempotente, corrida de duplicatas, autorização e métricas, sem banco |
-| `AuthServiceTest`, `AccountServiceTest`, `NotificationServiceTest`, `OutboxRelayTest` (Mockito) | Login resistente a timing attack, isolamento de contas, consumidor idempotente, falha isolada no relay |
+| `AuthServiceTest`, `AccountServiceTest`, `NotificationServiceTest`, `OutboxRelayTest` (Mockito) | Login resistente a timing attack, rotação e reuso de refresh token, isolamento de contas, consumidor idempotente, falha isolada no relay |
 | `TransferFlowIT` | Fluxo completo via HTTP: auth, depósito, transferência, extrato, idempotência, autorização, validação, outbox |
 | `ConcurrentTransfersIT` | **100 transferências simultâneas em sentidos opostos** sem deadlock nem perda; **30 saques concorrentes** sem estourar o saldo; **20 requisições duplicadas simultâneas** executadas uma única vez |
 | `NotificationStreamIT` | Stream SSE: a notificação chega ao usuário conectado, não vaza para outros usuários e exige autenticação |
 | `KafkaEventsIT` | Pipeline assíncrono com **Kafka embutido**: transferência → outbox → tópico → consumidor → notificações; reentrega do mesmo evento não duplica |
 | `RateLimitingIT`, `Bucket4jRateLimiterTest` | `429` com `Retry-After`, cabeçalhos `X-RateLimit-*` e corpo RFC 9457; orçamentos separados por usuário e por tipo de requisição; bloqueio de login por e-mail **antes** do BCrypt; recarga do bucket com relógio simulado; *fail-open* se o armazenamento cair |
 | `ExchangeRateTest`, `CurrencyConversionIT` | Conversão com arredondamento *half-even*, valor que viraria zero recusado, 4 lançamentos pelas contas FX, cotação alterada → `409` sem mover dinheiro, só admin altera cotação, **50 conversões simultâneas em sentidos opostos** sem deadlock e com o ledger fechando em cada moeda |
-| `PostgresIT` | Migrations, fluxo real, **conversão de moeda** e **buckets de rate limiting** em PostgreSQL via Testcontainers, incluindo a limpeza dos expirados (roda no CI) |
+| `RefreshTokenIT` | Rotação do refresh token, **reuso revoga a sessão inteira** (inclusive o token que o usuário legítimo acabou de receber), logout, só o hash fica no banco, **8 refreshes simultâneos com o mesmo token: só 1 passa** |
+| `SigningKeyRotationIT`, `KeyEncryptorTest` | Rotação de chaves com **relógio controlado**: a chave nova aparece no JWKS antes de assinar, tokens da chave anterior continuam válidos até expirar e só então ela é removida; token assinado por chave desconhecida recusado; **6 instâncias rotacionando ao mesmo tempo criam uma única chave**; JWKS sem parte privada; chave privada cifrada com AES-GCM no banco |
+| `PostgresIT` | Migrations, fluxo real, **conversão de moeda**, **refresh tokens** e **buckets de rate limiting** em PostgreSQL via Testcontainers, incluindo a limpeza dos expirados (roda no CI) |
 | `ArchitectureTest` | Fronteiras entre camadas e ausência de ciclos de pacotes |
-| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **tentativas seguidas de senha bloqueadas mesmo com a senha certa**; **conversão BRL → USD com prévia e cotação**; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
-| Front (Vitest) | Interceptor JWT, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
+| E2E (Playwright) | Cadastro e login; depósito, transferência e extrato pela tela; saldo insuficiente; validação; **tentativas seguidas de senha bloqueadas mesmo com a senha certa**; **conversão BRL → USD com prévia e cotação**; **sessão renovada sozinha com access token expirado ou adulterado**; logout revoga o refresh token no servidor; JWKS publicado pelo nginx; **resposta perdida na rede + novo clique sem cobrança em dobro**; **dois navegadores vendo o dinheiro chegar em tempo real** (Kafka + SSE); layout no celular sem rolagem horizontal |
+| Front (Vitest) | Interceptor JWT com renovação antes de expirar e retry único após `401`, **um só refresh para requisições simultâneas**, sessão, tradução de erros, reaproveitamento da Idempotency-Key no retry, parser SSE com eventos quebrados entre pacotes, central de notificações |
 
 Relatório de cobertura: `target/site/jacoco/index.html`.
 
@@ -238,7 +241,10 @@ Relatório de cobertura: `target/site/jacoco/index.html`.
 | Método | Rota | Descrição |
 |---|---|---|
 | `POST` | `/api/auth/register` | Cria usuário |
-| `POST` | `/api/auth/login` | Retorna JWT (HS256, 30 min) |
+| `POST` | `/api/auth/login` | Retorna access token (JWT RS256, 15 min) e refresh token (7 dias) |
+| `POST` | `/api/auth/refresh` | Troca o refresh token por um par novo; o antigo deixa de valer |
+| `POST` | `/api/auth/logout` | Revoga a sessão do refresh token (sempre `204`) |
+| `GET` | `/.well-known/jwks.json` | Chaves públicas que validam os access tokens |
 | `POST` | `/api/accounts` | Abre conta (BRL, USD, EUR) |
 | `GET` | `/api/accounts` | Lista minhas contas |
 | `GET` | `/api/accounts/{id}` | Detalhe e saldo |
@@ -307,6 +313,31 @@ Content-Type: application/problem+json
 
 Os limites são configuráveis em `ledgerpay.rate-limit.*`. A métrica `ledgerpay_rate_limit_requests_total{policy,outcome}` mostra no Prometheus quanto foi aceito, recusado ou deixado passar por erro.
 
+### Sessão: access token, refresh token e JWKS
+
+O login devolve dois tokens:
+
+```json
+{ "accessToken": "eyJraWQiOiIyMDI2LTEyLTA5VDAwOjAwOjAwWiIsImFsZyI6IlJTMjU2In0...",
+  "tokenType": "Bearer", "expiresIn": 900,
+  "refreshToken": "q8Xz...", "refreshExpiresIn": 604800 }
+```
+
+- O **access token** é um JWT RS256 de 15 minutos. A API valida só a assinatura, sem consultar o banco.
+- O **refresh token** é um valor aleatório de 256 bits. O banco guarda apenas o SHA-256 dele. Cada uso marca o token como usado e devolve um par novo da mesma "família" (a sessão). Se um token **já usado** aparecer de novo, duas pessoas têm a mesma cópia; a API não sabe qual é a legítima, então **revoga a família inteira** e as duas precisam fazer login.
+- O front renova o access token **antes** de ele expirar e, se mesmo assim receber `401`, renova uma vez e repete a requisição. Requisições simultâneas compartilham **um único** refresh; se cada uma fizesse o seu, a segunda seria tratada como roubo.
+
+**Rotação das chaves.** Todos os dias uma chave RSA nova é criada no banco, compartilhada por todas as instâncias (a chave privada é cifrada com AES-GCM usando `JWT_SECRET`). O `kid` no header do JWT diz qual chave verifica o token, e por isso a troca não desloga ninguém:
+
+```mermaid
+timeline
+    00h00 : chave nova criada e publicada no JWKS : a chave anterior continua assinando
+    00h05 : chave nova passa a assinar : tokens da anterior seguem válidos
+    00h21 : último token da chave anterior expirou : chave anterior é removida
+```
+
+A espera de 5 min antes de assinar é maior que o intervalo em que cada instância recarrega as chaves (1 min) e que o cache do JWKS (60 s), então nenhuma instância ou serviço externo recebe um token assinado por uma chave que ainda não conhece. Quando várias instâncias rotacionam ao mesmo tempo, o `kid` é derivado do período (`2026-12-09T00:00:00Z`) e a chave primária faz só uma vencer. Tudo é configurável em `ledgerpay.jwt.*` (`ttl`, `rotation-interval`, `publish-delay`, `refresh-interval`) e `ledgerpay.auth.refresh-ttl`.
+
 ## Decisões de design
 
 1. **Lock pessimista em vez de só otimista.** Em contas muito disputadas, o lock otimista gera tempestades de retry. `FOR UPDATE` serializa apenas as transações que tocam as mesmas contas; a ordenação por id torna deadlocks impossíveis. O `@Version` continua como rede de segurança.
@@ -320,6 +351,4 @@ Os limites são configuráveis em `ledgerpay.rate-limit.*`. A métrica `ledgerpa
 
 8. **Câmbio por contas de posição, não por "lançamento desbalanceado".** Um débito em BRL contra um crédito em USD quebraria o invariante "débitos = créditos" por moeda, e a verificação de integridade deixaria de servir. Com as contas FX, cada moeda fecha sozinha. As 4 contas são travadas na mesma ordem por id de sempre, o que mantém a garantia de não haver deadlock. A moeda de destino é lida antes do lock por uma projeção só com a coluna `currency`: ela nunca muda e, por ser projeção, não coloca a entidade no cache do Hibernate (a causa do bug corrigido no commit `4d005c0`). Limitação conhecida: as contas FX são linhas muito disputadas; em volume alto, o caminho seria dividi-las em várias contas por moeda.
 
-## Próximos passos
-
-- Refresh tokens e rotação da chave de assinatura (JWKS)
+9. **RS256 com chaves no banco, não HS256 com um segredo fixo.** Com HS256, quem valida o token também consegue emiti-lo, e trocar o segredo invalida todas as sessões de uma vez. Com RS256, outro serviço valida os tokens só com o JWKS público, e a rotação é gradual. As chaves ficam no PostgreSQL, e não em memória, porque cada instância geraria a sua e recusaria os tokens das outras. A chave privada é cifrada antes de ir para o banco: um backup vazado não permite emitir tokens. Os refresh tokens são guardados como hash pelo mesmo motivo. Contrapartidas conhecidas: o refresh token fica no `sessionStorage`, exposto a XSS (um cookie `httpOnly` resolveria isso, mas a API foi desenhada para bearer tokens, e a rotação com detecção de reuso limita o estrago); e a reutilização acidental, como duas abas duplicadas renovando ao mesmo tempo, encerra a sessão. É o preço de detectar roubo sem janela de tolerância. Num ambiente real, a chave mestra viria de um KMS (AWS KMS, Vault) em vez de uma variável de ambiente.

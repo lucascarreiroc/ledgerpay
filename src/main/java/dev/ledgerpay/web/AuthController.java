@@ -1,6 +1,7 @@
 package dev.ledgerpay.web;
 
 import dev.ledgerpay.application.AuthService;
+import dev.ledgerpay.application.AuthSession;
 import dev.ledgerpay.web.dto.AuthDtos.*;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,9 +29,26 @@ public class AuthController {
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Exchange credentials for a JWT access token")
+    @Operation(summary = "Exchange credentials for an access token and a refresh token")
     public TokenResponse login(@Valid @RequestBody LoginRequest request) {
-        var token = authService.login(request.email(), request.password());
-        return new TokenResponse(token.accessToken(), "Bearer", token.expiresInSeconds());
+        return toResponse(authService.login(request.email(), request.password()));
+    }
+
+    @PostMapping("/refresh")
+    @Operation(summary = "Exchange a refresh token for new tokens; the presented one can not be used again")
+    public TokenResponse refresh(@Valid @RequestBody RefreshRequest request) {
+        return toResponse(authService.refresh(request.refreshToken()));
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Revoke the session of a refresh token")
+    public void logout(@Valid @RequestBody RefreshRequest request) {
+        authService.logout(request.refreshToken());
+    }
+
+    private static TokenResponse toResponse(AuthSession session) {
+        return new TokenResponse(session.accessToken(), "Bearer", session.expiresInSeconds(),
+                session.refreshToken(), session.refreshExpiresInSeconds());
     }
 }

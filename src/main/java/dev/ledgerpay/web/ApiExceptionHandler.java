@@ -1,5 +1,6 @@
 package dev.ledgerpay.web;
 
+import dev.ledgerpay.application.InvalidRefreshTokenException;
 import dev.ledgerpay.application.RateLimitExceededException;
 import dev.ledgerpay.domain.*;
 import jakarta.validation.ConstraintViolationException;
@@ -53,6 +54,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(BadCredentialsException.class)
     ProblemDetail handleBadCredentials(BadCredentialsException ex) {
         return problem(HttpStatus.UNAUTHORIZED, "invalid-credentials", ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidRefreshTokenException.class)
+    ProblemDetail handleInvalidRefreshToken(InvalidRefreshTokenException ex) {
+        return problem(HttpStatus.UNAUTHORIZED, "invalid-refresh-token", ex.getMessage());
     }
 
     @ExceptionHandler(RateLimitExceededException.class)

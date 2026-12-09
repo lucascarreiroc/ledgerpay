@@ -39,9 +39,16 @@ spring:
 
 ledgerpay:
   jwt:
+    # Master secret that encrypts the RSA signing keys stored in the database (AES-GCM).
     secret: ${JWT_SECRET:change-me-in-production-this-is-a-dev-only-secret!!}
     issuer: ledgerpay
-    ttl: PT30M
+    ttl: PT15M
+    rotation-interval: P1D
+    # A new key is published this long before it signs: longer than refresh-interval and the JWKS cache.
+    publish-delay: PT5M
+    refresh-interval: PT1M
+  auth:
+    refresh-ttl: P7D
   admin:
     email: ${ADMIN_EMAIL:}
     password: ${ADMIN_PASSWORD:}

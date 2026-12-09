@@ -1,5 +1,5 @@
 import { inject, Injectable, signal } from '@angular/core';
-import { defer, Observable, retry, repeat, Subject, Subscription, switchMap, tap, throwError, timer } from 'rxjs';
+import { defer, map, Observable, retry, repeat, Subject, Subscription, switchMap, tap, throwError, timer } from 'rxjs';
 import { AuthStore } from './auth-store';
 import { LedgerApi } from './ledger-api';
 import { AppNotification, NotificationsFeed } from './models';
@@ -37,7 +37,11 @@ export class NotificationCenter {
         repeat({ delay: () => timer(1000) }), // server closed the stream normally: reconnect
         retry({ delay: (error, attempt) => this.retryDelay(error, attempt), resetOnSuccess: true }),
       )
-      .subscribe((message) => this.handle(message));
+      .subscribe({
+        next: (message) => this.handle(message),
+        // Only when the session could not be renewed: forget it so the next login starts again.
+        error: () => (this.subscription = null),
+      });
   }
 
   stop(): void {
@@ -81,7 +85,11 @@ export class NotificationCenter {
 
   private retryDelay(error: unknown, attempt: number): Observable<number> {
     if (error instanceof SseHttpError && error.status === 401) {
-      this.auth.logout(); // token expired: retrying would never succeed
+      // Access token expired: renew it and reconnect at once. If renewing fails the session ends.
+      if (this.auth.canRefresh()) {
+        return this.auth.refresh().pipe(map(() => 0));
+      }
+      this.auth.endSession();
       return throwError(() => error);
     }
     return timer(Math.min(30_000, 1000 * 2 ** (attempt - 1))); // 1s, 2s, 4s... up to 30s

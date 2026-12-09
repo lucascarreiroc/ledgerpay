@@ -21,6 +21,10 @@ public final class AuthDtos {
     public record UserResponse(UUID id, String email) {
     }
 
-    public record TokenResponse(String accessToken, String tokenType, long expiresIn) {
+    public record TokenResponse(String accessToken, String tokenType, long expiresIn, String refreshToken,
+                                long refreshExpiresIn) {
+    }
+
+    public record RefreshRequest(@NotBlank @Size(max = 128) String refreshToken) {
     }
 }

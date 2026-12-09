@@ -119,4 +119,29 @@ class PostgresIT extends ApiTestSupport {
                 "update accounts set balance_minor = -1 where id = ?::uuid", to))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
+
+    @Test
+    void refreshTokenRotationAndReuseDetectionOnPostgres() throws Exception {
+        String email = "pg-refresh-" + UUID.randomUUID() + "@test.dev";
+        mvc.perform(post("/api/auth/register").contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"%s\",\"password\":\"s3cret-password\"}".formatted(email)))
+                .andExpect(status().isCreated());
+        String first = json.readTree(mvc.perform(post("/api/auth/login")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"%s\",\"password\":\"s3cret-password\"}".formatted(email)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString())
+                .get("refreshToken").asText();
+
+        String second = json.readTree(refresh(first).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).get("refreshToken").asText();
+        refresh(first).andExpect(status().isUnauthorized());
+        // The revocation was committed even though the request failed.
+        refresh(second).andExpect(status().isUnauthorized());
+        assertThat(jdbc.queryForObject("select count(*) from signing_keys", Integer.class)).isPositive();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions refresh(String token) throws Exception {
+        return mvc.perform(post("/api/auth/refresh").contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"refreshToken\":\"%s\"}".formatted(token)));
+    }
 }
