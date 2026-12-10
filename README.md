@@ -65,23 +65,26 @@ API de pagamentos com **razão contábil de partidas dobradas** (double-entry le
 
 ```mermaid
 flowchart LR
-    Client([Angular SPA]) -->|JWT| Web
+    Client([Angular SPA]) -->|"JWT + refresh token"| Nginx[nginx<br/>SPA + proxy]
+    Nginx --> Web
+    Nginx -. "SSE: notificação em tempo real" .-> Client
+    Others([outros serviços]) -->|"/.well-known/jwks.json"| Nginx
 
     subgraph LedgerPay
-        Web[web<br/>Controllers, DTOs,<br/>RFC 9457 Problem Details]
-        App[application<br/>TransferService, AccountService,<br/>AuthService, LedgerIntegrityService]
-        Domain[domain<br/>Money, Account, Transfer,<br/>LedgerEntry, regras de negócio]
+        Web[web<br/>Controllers, stream SSE,<br/>filtro de rate limit,<br/>RFC 9457 Problem Details]
+        App[application<br/>Transfer, Account, Auth,<br/>Notification, ExchangeRate,<br/>LedgerIntegrity]
+        Domain[domain<br/>Money, Account, Transfer,<br/>LedgerEntry, ExchangeRate,<br/>RefreshToken]
         Persistence[persistence<br/>Spring Data repositories]
-        Infra[infrastructure<br/>JWT, Outbox relay,<br/>Kafka producer/consumer]
+        Infra[infrastructure<br/>JWT RS256 + JWKS, rotação de chaves,<br/>Outbox relay, Kafka, Bucket4j]
 
         Web --> App
         App --> Domain
         App --> Persistence
-        App -. portas .-> Ports{{DomainEventRecorder<br/>TokenIssuer}}
+        App -. portas .-> Ports{{DomainEventRecorder<br/>TokenIssuer<br/>RateLimiter}}
         Infra -. implementa .-> Ports
     end
 
-    Persistence --> DB[(PostgreSQL)]
+    Persistence --> DB[(PostgreSQL<br/>ledger, outbox, sessões,<br/>chaves, rate limit)]
     Infra --> DB
     Infra -->|at-least-once| Broker[[Kafka<br/>ledgerpay.transfers]]
     Broker -->|consumidor idempotente| Infra
@@ -89,7 +92,7 @@ flowchart LR
 ```
 
 - `domain` não depende de Spring (apenas anotações JPA), garantido por teste.
-- `application` usa **portas** (`DomainEventRecorder`, `TokenIssuer`) e não conhece JWT nem outbox.
+- `application` usa **portas** (`DomainEventRecorder`, `TokenIssuer`, `RateLimiter`) e não conhece JWT, outbox nem Bucket4j.
 - `web` só conversa com a camada de aplicação, nunca com repositórios.
 
 ### Fluxo de uma transferência
